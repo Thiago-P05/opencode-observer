@@ -70,3 +70,24 @@ test("loopback HTTP: activity matches dashboard contract",async t=>{
   assert.equal(typeof data.sessions[0].updatedAt,"number")
   assert.deepEqual({...data.sessions[0],updatedAt:0},{id:"ses_example",messages:1,tools:0,errors:0,updatedAt:0})
 })
+
+test("excludes Observer prompts and tools by session and by active agent", async t => {
+  const dir = mkdtempSync(join(tmpdir(),"observer-filter-"))
+  t.after(()=>rmSync(dir,{recursive:true,force:true}))
+  const sessions = {get: async ({sessionID}) => ({agent:sessionID.slice(4)})}
+  const db = openStore(dir)
+  try {
+    for (const owner of ["observer","bot-observer","builder"]) {
+      const e = {sessionID:"ses_"+owner,messageID:"msg_1"}
+      await capture(dir,e,"prompt",sessions)
+      await capture(dir,{...e,id:"a",agent:"builder"},"completed",sessions)
+      await capture(dir,{...e,id:"b",agent:"bot-observer"},"error",sessions)
+      await capture(dir,{...e,messageID:"msg_2",metadata:{observer:true}},"prompt",sessions)
+    }
+    await assert.rejects(capture(dir,{sessionID:"ses_other",messageID:"msg_1"},"prompt",
+      {get:async()=>{throw new Error("unavailable")}}))
+    db.collect()
+    const {sessions:rows}=db.activity()
+    assert.deepEqual(rows.map(r=>[r.id,r.messages,r.tools,r.errors]),[["ses_builder",1,1,0]])
+  } finally {db.close()}
+})

@@ -4,10 +4,20 @@ import { join } from "node:path"
 import { createHash, randomUUID } from "node:crypto"
 import { root } from "./paths.js"
 
-export async function capture(dir, event, kind) {
+function isObserver(agent) {
+  return typeof agent === "string" && ["observer", "bot-observer"].includes(agent.trim().toLowerCase())
+}
+
+export async function capture(dir, event, kind, sessions) {
   const { sessionID, messageID, id } = event
   if (!sessionID || !messageID || (kind !== "prompt" && !id)) return
-  if (event.agent === "observer" || event.metadata?.observer === true) return
+  if (isObserver(event.agent) || event.metadata?.observer === true) return
+  // Prompt hooks do not identify the selected agent. Check the session owner
+  // for both hooks so a tool running under another agent cannot leak through.
+  if (sessions) {
+    const session = await sessions.get({ sessionID })
+    if (!session || isObserver(session.agent)) return
+  }
   const key = createHash("sha256").update(JSON.stringify([
     sessionID, messageID, kind === "prompt" ? null : id
   ])).digest("hex")
@@ -23,7 +33,7 @@ export default Plugin.define({
   id: "opencode-observer",
   async setup(ctx) {
     function record(event, kind) {
-      void capture(root, event, kind).catch(() => console.warn("Observer: event not saved"))
+      void capture(root, event, kind, ctx.session).catch(() => console.warn("Observer: event not saved"))
     }
     await ctx.session.hook("prompt", event => record(event, "prompt"))
     await ctx.tool.hook("execute.after", event => record(event, event.status))
