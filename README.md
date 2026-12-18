@@ -1,0 +1,320 @@
+# Observer para OpenCode
+
+Observer revisa conversaciones de bots, identifica problemas repetidos y propone cambios supervisados. Este repositorio contiene el recolector y el servicio del VPS. El [panel de Rune](https://github.com/Thiago-P05/rune-observer) se instala por separado.
+
+## Qué hay que crear
+
+- **Bots observados:** creá o reutilizá en Bots un agente como `bot-ejemplo`. Verificá que el ID de sesión coincida con su directorio real `~/projects/bots/bot-ejemplo/`. Prepará allí `MEMORY.md` y `AGENTS.md`: Observer no crea los destinos de una propuesta.
+- **Revisor con IA:** en el entorno del VPS, creá Observer en Bots con ID `bot-observer` si no existe. Seleccioná un modelo disponible y verificá que `~/.config/opencode/agents/bot-observer.md` incluya `model: proveedor/modelo` en la cabecera YAML. El revisor se excluye del inventario para no revisarse a sí mismo.
+- **Servicio de generación:** el usuario del servicio debe tener acceso a `~/.local/state/opencode/service.json` y al proveedor. `OBSERVER_MODEL` reemplaza el modelo elegido pero `reviewer.js` igualmente abre el perfil. No le otorgues acceso de escritura al revisor para generar diagnósticos.
+- **Alternativa local:** sin `OBSERVER_LLM=1` se pueden detectar preferencias explícitas sin crear el revisor de IA. No equivale a una auditoría semanal con modelo.
+
+## Primera instalación en el VPS
+
+1. Usá el usuario de Linux que ejecuta OpenCode. Verificá `~/.local/share/opencode/opencode.db` o configurá `OBSERVER_SOURCE_DB`. Los scripts están adaptados al VPS original: revisá la dirección de Tailscale, la ruta de Node 24.21.0, el destino SSH y la URL del panel antes de usarlos en otro equipo.
+2. En una instalación nueva ejecutá `bash install-vps.sh` desde este repositorio. Instala dependencias, corre pruebas, copia el plugin, genera dos credenciales privadas y habilita el servicio systemd de usuario. Para instalaciones existentes usá la [actualización supervisada](#actualización-supervisada).
+3. Recargá OpenCode para cargar el recolector. Para activar IA configurá `OBSERVER_LLM=1` en el entorno del servicio y reinicialo. Puede generar costos y compartir fragmentos de conversaciones con el proveedor.
+4. Comprobá `systemctl --user is-active opencode-observer.service`. En Rune configurá la credencial de lectura o gestión, pulsá **Actualizar** y verificá el inventario en **Agentes**. No subas perfiles privados, claves, bases ni conversaciones a Git.
+
+## Cómo adaptamos SWO
+
+El paper [SWO: Structured Workflow Optimization for Self-Improving AI Agents](https://arxiv.org/abs/2612.06334) propone un ciclo guiado por evaluación. Observer adapta tres ideas:
+
+| Idea del paper | Implementación en Observer |
+|---|---|
+| Evidencia estructurada | `audits.js` contrasta una muestra de conversaciones con reglas del bot. `learning.js` agrupa hallazgos por bot. Una causa probable sigue siendo una hipótesis. |
+| Superficie editable explícita | `inventory.js` y `policy.js` limitan las intervenciones a Markdown permitido. A diferencia del paper, no se optimizan código, herramientas ni rutas de ejecución. |
+| Memoria entre iteraciones | Los antecedentes y el historial permiten revisar qué se propuso, rechazó, aplicó o revirtió. Los Markdown privados de aprendizaje no sustituyen la memoria individual ni escriben en Engram central. |
+
+**Ejemplo hipotético:** si un bot omite un dato obligatorio varias veces, revisá la evidencia en Informes, abrí el grupo en Mejoras y proponé agregar una regla a `AGENTS.md`. Compará el antes y el después. Si aprobás, el cambio queda registrado en Historial.
+
+**Límite actual:** falta evaluar casos comparables antes y después de la intervención (fases 7 y 10). Aplicar un cambio no demuestra que el agente mejoró. Las cifras del paper no son resultados de Observer.
+
+## Diagnóstico e intervenciones (8, 9, 11 y 12)
+
+1. La auditoría semanal **no escribe en los bots**. Consultá los grupos por bot con
+   credencial de gestión. Son hipótesis sobre una muestra, no un veredicto de éxito.
+2. Elegí una recomendación y un archivo del mismo bot marcado como editable. El
+   POST `/v1/propose` recibe `{agentId,key,path,addition}` (hasta 1500 caracteres;
+   8 KiB por cuerpo). Solo crea una revisión `diagnosis`. Revisá el texto como dato
+   no confiable, especialmente si va a convertirse en instrucciones.
+3. Compará antes/después y aprobá o rechazá. Solo se agregan bloques a archivos
+   Markdown existentes de hasta 64 KiB, no se reescriben las reglas anteriores.
+   Si el archivo cambió, se requiere una propuesta nueva. Revertí desde Historial
+   solo si el hash sigue coincidiendo. En instrucciones, temas y skills no se
+   permite revertir cambios externos. No se modifica el perfil del agente, código,
+   herramientas ejecutables, permisos, credenciales, `.env`, `.nb` ni Engram.
+4. Las intervenciones se registran en la base privada y se exportan como Markdown
+   por bot bajo el directorio de estado, fuera del contexto del bot. Las copias
+   no se importan ni se ejecutan. Un fallo de exportación se informa como
+   `learning_export_failed`; la base sigue siendo la fuente de verdad. No hay
+   banco de pruebas ni comparación de versiones (7 y 10): aplicado ≠ mejorado.
+
+**Automatización opcional.** `OBSERVER_AUTO_MEMORY=1` en el servicio habilita
+solo dos plantillas fijas ante una corrección explícita en el último turno:
+«Siempre respondeme en español» y «Siempre incluí el link de cada PR».
+Requiere automatización activa, memoria e instrucciones existentes, y ausencia
+de indicios de conflicto o de una aplicación previa de esa plantilla. El modelo
+no decide el texto automático. Si hay dudas, sigue la revisión ordinaria.
+Una aplicación automática queda atribuida a `automatic` y se puede revertir.
+No habilitar en bots cuyo canal acepte mensajes de terceros no confiables:
+la identificación del turno no autentica al autor. Quitar la variable o usar
+`0` desactiva esta vía; no desactiva la memoria individual del plugin Bots.
+
+## Fases
+
+| Fase | Contenido | Archivos |
+|---|---|---|
+| 1 | Inventario de `bot-*` y snapshots privados | `inventory.js`, `schema.js` |
+| 2 | Detección de cambios, hashes, altas/bajas e historial | `changes.js`, `catalog.js` |
+| 3 | Cola persistente y disparadores | `queue.js`, `store.js` |
+| 4 | Ejecución de revisiones y propuestas | `worker.js`, `backend.js` |
+| 5 | API HTTP, autorización y aprobación/reversión | `api.js`, `server.js` |
+| 6 | Pruebas y documentación | `backend.test.js`, `observer.test.js`, este archivo |
+
+## Inventario
+
+Se recorren **sólo** los directorios reales `~/projects/bots/bot-*` (configurable con
+`OBSERVER_BOTS_ROOT`), ordenados por id, con `bot-observer` excluido. Un symlink, un
+nombre que no cumpla `bot-[a-z0-9][a-z0-9._-]*` o un directorio que resuelva fuera de la
+raíz no entra nunca.
+
+Dentro de cada bot se leen **sólo** estos markdown, uno por uno, sin recursión:
+
+| Ruta | Rol | Escritura |
+|---|---|---|
+| `MEMORY.md` | memoria del bot | aprobación, reversión o plantilla opcional |
+| `AGENTS.md` | instrucciones | aprobación o reversión |
+| `archive.md` | archivo | no |
+| `topics/*.md` | un nivel de temas | aprobación o reversión |
+| `.agents/skills/*/SKILL.md` | un nivel de skills del bot | aprobación o reversión |
+
+Cada archivo se abre con `open` + `read`, se compara el `stat` de antes y de después y se
+exige que resuelva dentro del directorio real del bot. Un archivo que cambia mientras se
+lee se descarta en ese ciclo y se vuelve a intentar en el siguiente.
+
+Un archivo de hasta **1 MiB** se guarda completo como snapshot; entre 1 MiB y 8 MiB se
+registra sólo su hash y su versión; por encima de 8 MiB no se lee. Los destinos editables tienen un límite de 64 KiB.
+
+## Historial y auditoría
+
+Cada diferencia entre lo observado y lo guardado produce **una** entrada de historial:
+
+- cambio: `before` = último contenido registrado, `after` = contenido nuevo;
+- alta: `before` = `""`;
+- baja: `after` = `""` y el archivo desaparece del inventario (`files`), conservando su
+  contador `versions` para cuando vuelva;
+- autor: `automatic` para plantillas fijas, `unknown` cuando el cambio se observó desde afuera, `approval` cuando lo escribió
+  una aprobación y `revert` cuando lo escribió una reversión.
+
+El backend registra el hash de lo que él mismo escribe antes de que el escaneo lo vea. Un
+hash igual no genera historial, así que sus propias escrituras nunca se confunden con un
+cambio externo.
+
+## Cola y disparadores
+
+Una sola revisión en curso a la vez, una sola entrada activa por sesión y un techo duro de
+cola. Los disparadores son:
+
+| Disparador | Cuándo | Dedup |
+|---|---|---|
+| `manual` | `POST /v1/review` | no crea otra si ya hay una `queued`/`running`/`proposed` para la sesión |
+| `correction` | un prompt que parece una corrección (el plugin envía sólo un booleano) | una por sesión activa |
+| `interval` | cada 10 mensajes nuevos de una sesión de bot | contador `seen` por sesión |
+| `daily` | una vez por día local después de las 03:00, para agentes con actividad en 24 h | fecha persistida en `meta` |
+
+La primera pasada de cada instalación **fija la línea base** de todas las sesiones
+existentes: instalar el Observer no revisa el historial. Además, el worker calcula una
+firma del estado de la conversación (un digest, sin texto) y descarta una entrada si ese
+mismo estado ya fue revisado.
+
+Estados de una revisión:
+
+| Estado | Significado |
+|---|---|
+| `queued` | esperando turno; `next_at` puede postergarla |
+| `running` | tomada por el worker |
+| `proposed` | hay `before`/`after` esperando aprobación |
+| `applied` | aprobada y escrita |
+| `rejected` | descartada por el operador |
+| `clear` | el revisor no propuso nada (incluye "la regla ya está en MEMORY.md") |
+| `conflict` | El archivo de destino cambió entre la propuesta y la aprobación |
+| `failed` | error; `automation.error` indica el último código |
+
+Un error transitorio (`inspect_failed`, `review_failed`, `review_timeout`,
+`session_unavailable`) se reintenta con backoff hasta `maxAttempts`. Un agente que no está
+`idle` se posterga; a las `maxDeferrals` postergaciones la entrada falla con
+`agent_busy` en vez de ocupar la cola para siempre. Al arrancar, una revisión que quedó en
+`running` por una caída se devuelve a `queued`, así el trabajo no se pierde. Un directorio
+de bot que no se puede leer en un ciclo se saltea entero en vez de registrar todas sus
+archivos como bajas.
+
+## API HTTP
+
+Todo va por Tailscale, con `Authorization: Bearer <OBSERVER_TOKEN>` comparado en tiempo
+constante. Lectura y gestión requieren claves distintas; la primera no accede a los grupos, auditorías ni informe. No hay cookies ni cabeceras CORS.
+
+| Método | Ruta | Éxito | Errores |
+|---|---|---|---|
+| GET | `/v1/activity` | 200, contrato intacto del panel | 401, 500 |
+| GET | `/v1/overview` | 200 | 401 |
+| POST | `/v1/propose` `{agentId,key,path,addition}` | 200 `{ok:true}` | 400, 403 `management_required`, 404, 409, 422, 429 |
+| POST | `/v1/weekly` `{}` | 200 `{ok:true,queued:N}` | 403, 503 |
+| POST | `/v1/review` `{sessionId}` | 200 `{ok:true}` | 400, 403, 429, 503 |
+| POST | `/v1/approve` `{id, after?}` | 200 `{ok:true}` | 400, 403, 404, 409, 422 |
+| POST | `/v1/reject` `{id}` | 200 `{ok:true}` | 400, 404, 409 |
+| POST | `/v1/revert` `{id}` (id de historial) | 200 `{ok:true}` | 400, 403, 404, 409, 422 |
+
+Los fallos devuelven `{ "error": "<codigo>" }`. Códigos usados: `bad_request`,
+`bad_json`, `unsupported_media_type`, `body_too_large`, `cross_site`, `not_allowed`,
+`not_found`, `not_proposed`, `not_reversible`, `read_only_path`, `append_only`,
+`conflict`, `agent_unavailable`, `text_too_large`, `secret_detected`, `queue_full`,
+`reviewer_disabled`, `unavailable`, `internal`.
+
+### `GET /v1/overview`
+
+```json
+{
+  "agents": [{
+    "id": "bot-carlos",
+    "name": "Carlos",
+    "files": [{ "path": "MEMORY.md", "updatedAt": 0, "versions": 1, "hash": "hex" }],
+    "lastReviewAt": 0,
+    "lastChangeAt": 0
+  }],
+  "reviews": [{
+    "id": "r1765670000000-a1b2c3", "agentId": "bot-carlos", "sessionId": "ses_...",
+    "trigger": "manual", "status": "proposed", "summary": "...", "path": "MEMORY.md",
+    "before": "texto completo", "after": "texto completo", "createdAt": 0
+  }],
+  "history": [{
+    "id": "h1765670000000-d4e5f6", "agentId": "bot-carlos", "path": "MEMORY.md",
+    "author": "unknown", "before": "...", "after": "...", "createdAt": 0
+  }],
+  "automation": { "enabled": true, "mode": "local", "lastRunAt": 0, "error": "" }
+}
+```
+
+- Ids: strings; `createdAt`/`updatedAt`/`lastRunAt`: milisegundos o `0`.
+- `reviews`: hasta 20, priorizando propuestas pendientes. `before`/`after` sólo traen texto en `proposed`, `applied`,
+  `rejected` y `conflict`; en el resto son `""` porque no hay propuesta que comparar.
+- `history`: las últimas 30.
+- `before`/`after` de historial: texto completo hasta 64 KiB. Un archivo mayor se sirve
+  recortado desde el final con un encabezado `… (recortado)`; esos campos son de lectura y
+  no se reenvían.
+- `automation.enabled`: hay `reviewer.js` cargado y `OBSERVER_AUTOMATION` no es `0`.
+- `automation.mode`: `"local"` o `"model"`, tal como lo informa `reviewer.mode`.
+- `automation.error`: último código de fallo vigente; se limpia cuando una revisión
+  vuelve a proponer o queda en `clear`.
+
+## Modo local y modo modelo
+
+`reviewer.js` siempre puede analizar en **local**: lee la sesión, busca una instrucción
+explícita y propone como mucho una regla corta. El **modelo** es opt-in
+(`OBSERVER_LLM=1`) y el modo local es el predeterminado.
+
+`reviewer.review()` devuelve `addition: ""` cuando la regla ya está en `MEMORY.md`. Ese
+caso es un éxito: la revisión queda en `clear` con el `summary` explicativo y no se
+duplica nada.
+
+El servicio lee las claves necesarias para autenticar. No las envía al panel. Los patrones conocidos de secretos se excluyen de los snapshots; el filtro no garantiza detectar todos los secretos. El modo modelo y el acceso al
+servicio local son responsabilidad de `reviewer.js`.
+
+## Seguridad
+
+- **Rutas**: la ruta relativa de una propuesta debe coincidir con el inventario del bot y la lista cerrada de destinos. El bot se resuelve por id
+  contra el inventario y la ruta se deriva del directorio verificado. Tampoco hay
+  parámetros de ruta ni de query.
+- **Symlinks**: se rechazan en el bot, en los directorios intermedios y en el archivo.
+  Además se compara `realpath` contra la raíz real del bot.
+- **Secretos**: se bloquea una escritura cuya parte nueva parezca una credencial (claves
+  privadas, `sk-`, `gh*_`, `xox*`, `AKIA…`, JWT, `token|password|secret|api_key: …`). La
+  reversión también se bloquea si el texto a restaurar contiene un secreto. Nada de eso se
+  escribe en el log ni en la base.
+- **Permisos**: `umask 077` en el arranque, directorio de estado `0700`, base `0600`,
+  inbox `0700`/`0600`. La escritura de `MEMORY.md` conserva el modo del archivo original.
+- **Archivo histórico**: `archive.md` es de solo lectura. Instrucciones, temas y skills solo admiten cambios supervisados.
+- **CSRF**: sólo `Authorization`; se rechaza cualquier `Origin` y un `Sec-Fetch-Site`
+  distinto de `same-origin`/`none`; el POST exige `application/json` y un cuerpo de hasta
+  8 KiB, salvo aprobación editada (400 000 bytes con escapes JSON).
+- **Escritura atómica y concurrencia**: `MEMORY.md` se escribe en un temporal hermano y se
+  renombra. Antes del rename se vuelve a leer el archivo y se compara su hash con el de la
+  propuesta; si cambió, la revisión pasa a `conflict` y el archivo no se toca. La
+  aprobación es *append only* (`after` debe empezar con `before`), así que una aprobación
+  nunca borra memoria existente.
+- **Privacidad**: no se guarda el chat completo. El texto de una preferencia puede quedar en la propuesta, incluso si se rechaza. En la base
+  sólo queda un digest del estado de la conversación. La actividad sigue guardando
+  únicamente `{sessionID, kind, time, correction}`.
+
+## Límites
+
+| Límite | Valor |
+|---|---|
+| Bots por inventario | 32 |
+| Archivos por bot | 300 (200 temas, 100 skills) |
+| Snapshot por archivo | 1 MiB (hash sólo hasta 8 MiB) |
+| `MEMORY.md` revisable/escribible | 64 KiB |
+| Texto servido en `before`/`after` | 64 KiB |
+| `summary` / `addition` | 2.000 / 16.384 caracteres |
+| Turnos enviados al revisor | 30 |
+| Revisiones / historial en overview | 20 / 30 |
+| Cola automática | 50 (manual hasta 100) |
+| Cuerpo de un POST | 8 KiB; aprobación 400 000 bytes |
+| Cadencia | inbox y cola 1 s; inventario al arrancar y por eventos de directorio agrupados en 300 ms. Si falla un observador, reintento y reconciliación en 15 s. No se recorre el proyecto del bot. |
+| Reintentos | 3 intentos, backoff 30 s; 20 postergaciones por agente ocupado |
+| Timeout de `reviewer.review` | 120 s |
+| Disparador por intervalo / diario | 10 mensajes / 03:00 local |
+
+## Operación
+
+```bash
+node --test ./*.test.js      # contrato, inventario, cola, API e integración con reviewer.js
+node --check server.js
+OBSERVER_STATE_ROOT=... OBSERVER_BOTS_ROOT=... OBSERVER_SOURCE_DB=... node server.js
+```
+
+Variables: `OBSERVER_TOKEN` (obligatoria, 32 a 128 caracteres `[A-Za-z0-9_-]`),
+`OBSERVER_STATE_ROOT`, `OBSERVER_BOTS_ROOT`, `OBSERVER_SOURCE_DB` (las tres absolutas),
+`OBSERVER_AUTOMATION=0` para apagar la cola automática. `OBSERVER_LLM=1` lo interpreta
+`reviewer.js`.
+
+`server.js` exige la dirección `127.0.0.1` en `tailscale0` y escucha en
+`8790`; si la interfaz no está, no arranca.
+
+## Verificado y no verificado
+
+Verificado con `node --test`: inventario y exclusión de symlinks, historial de cambios
+externos con autor `unknown`, altas y bajas, cola con línea base y dedup, aprobación
+*append only*, conflicto por edición concurrente, reversión, bloqueo de secretos, CSRF,
+límite de cuerpo, contrato de `/v1/overview`, compatibilidad exacta de `/v1/activity`, que
+los turnos no se persisten, y el recorrido completo con `reviewer.js` en modo local.
+
+Las pruebas locales no acreditan la disponibilidad del proveedor ni el rendimiento del bot en producción.
+
+## Actualización supervisada
+
+Desde PowerShell ejecutá `./deploy-supervised.ps1` en este directorio. Conservá la clave de lectura actual para consultar métricas, versiones y fechas. Para revisar contenido o gestionar propuestas, usá en el mismo campo de Ajustes la nueva clave privada de gestión del VPS (`~/.local/state/opencode-observer/management.key`, modo 0600). No la compartas en el chat. Ningún POST acepta la clave de lectura. Si no existe la clave de gestión, no se permiten cambios. El historial privado se conserva hasta su eliminación administrativa; el límite de la vista no purga la base.
+
+La actualización reinicia sólo el servicio de métricas. Para que la señal de correcciones del plugin entre en vigencia, recargá OpenCode en el VPS. No cambia los permisos de los bots. La tabla events conserva sus cuatro columnas para permitir volver al binario anterior. El primer inventario usa fechas de archivo y no prueba autoría ni reconstruye versiones pasadas.
+
+El análisis local se ejecuta sin proveedor. Con OBSERVER_LLM=1 la generación de texto sin herramientas usa el modelo del perfil bot-observer y puede enviar fragmentos de los últimos turnos al proveedor seleccionado. No se ejecuta una sesión con permisos del bot. No habilitar sin consentimiento. Un error de proveedor no significa que la revisión haya pasado.
+
+## Auditoría semanal de cumplimiento
+
+- **Cuándo:** todos los domingos a las 04:00 del servidor (Europa/Berlín; la equivalencia en Argentina cambia con el horario de verano europeo). Se programa en `meta.nextWeeklyAt`; si el servicio estuvo caído a esa hora, se recupera en el siguiente tick. La primera ejecución es en la próxima ocurrencia futura, no al instalar.
+- **Qué hace:** por cada bot observado (`bot-*` salvo `bot-observer`), lee sus conversaciones raíz de los últimos 7 días en OpenCode (hasta 24 sesiones y 10 turnos por sesión; solo texto público del usuario, última respuesta pública y nombres de herramientas completadas; nunca razonamiento, entradas ni salidas de herramientas). Compara contra `AGENTS.md` y `MEMORY.md` del bot y usa el modelo pago `opencode-go/deepseek-v4.1-flash#max` (sin herramientas ni sesión), con prompts por lotes: primero condensa las reglas verificables y después analiza las conversaciones en tandas pequeñas, con hasta dos llamadas concurrentes. La auditoría corre en segundo plano para no bloquear el servicio y tolera hasta 15 minutos; guarda el avance en `audits` y `findings`.
+- **Qué guarda:** una fila en `audits` por bot/semana y filas en `findings` (regla, evidencia, resumen, severidad, sesión y turno). No modifica archivos de los agentes ni propone escrituras; el informe se muestra en **Revisiones → Cumplimiento semanal**.
+- **Estados de una auditoría:** `queued`, `running`, `clear` (sin incumplimientos), `flagged` (con hallazgos) o `failed` (error del modelo o formato inválido).
+- **Disparo manual:** `POST /v1/weekly` con `{}` y Bearer de gestión; responde `{ok:true,queued:N}`. En modo local devuelve `503 model_required`.
+- **Variables del servicio:** `OBSERVER_LLM=1` activa el modo modelo; `OBSERVER_MODEL=opencode-go/deepseek-v4.1-flash#max` elige proveedor/modelo/variante. El perfil del chat de Observer usa el mismo modelo pago `opencode-go/deepseek-v4.1-flash`. El perfil del agente Observer también se actualizó al modelo pago.
+- **Vista:** `GET /v1/overview` agrega `audits` (máximo 20, con `findings` anidados) y `automation.weekly: {day,hour,lastAt,nextAt,error}`.
+
+## Informe semanal
+
+Después de las auditorías de la semana, `GET /v1/overview` incluye `report` con `periodStart`, `periodEnd`, `generatedAt` y `markdown`. El informe consolida:
+
+- **Qué analicé:** cada bot, conversaciones y turnos revisados, y su resultado.
+- **Decisiones del Observer:** hallazgos con severidad, regla y evidencia, más las revisiones y propuestas del período.
+- **Cambios aplicados:** entradas del historial del período, diferenciando aprobaciones/reversiones mediante Observer de cambios externos detectados.
+
+El informe se muestra en **Informes** y no modifica archivos.

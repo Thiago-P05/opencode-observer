@@ -8,6 +8,22 @@ function isObserver(agent) {
   return typeof agent === "string" && ["observer", "bot-observer"].includes(agent.trim().toLowerCase())
 }
 
+// A correction is the moment a bot's memory is most likely wrong, so the Observer
+// flags it. Only a boolean leaves this process: the text is read to classify it and
+// is never stored. The cue list is intentionally conservative; a miss only means the
+// review happens on the regular triggers instead.
+const CORRECTION = /\b(?:anot[aá](?:te)?|record[aá]|siempre|nunca|no vuelvas|te dije|a partir de ahora|de ahora en m[aá]s|guard[aá] esto|wrong|incorrect|actually|instead|that'?s not|no era|no es eso|en realidad|te equivocaste|equivocad|correg[ií]|correcci[oó]n|eso no|otra vez|de nuevo|mal\b|error\b)/i
+
+function isCorrection(event) {
+  const value = typeof event.prompt === "string"
+    ? event.prompt
+    : typeof event.prompt?.text === "string" ? event.prompt.text : ""
+  const text = value.trim()
+  if (!text || text.length > 400) return false
+  if (/^no\b/i.test(text) && text.length <= 40) return true
+  return CORRECTION.test(text)
+}
+
 export async function capture(dir, event, kind, sessions) {
   const { sessionID, messageID, id } = event
   if (!sessionID || !messageID || (kind !== "prompt" && !id)) return
@@ -21,7 +37,9 @@ export async function capture(dir, event, kind, sessions) {
   const key = createHash("sha256").update(JSON.stringify([
     sessionID, messageID, kind === "prompt" ? null : id
   ])).digest("hex")
-  const payload = JSON.stringify({ sessionID, kind, time: Date.now() })
+  const payload = JSON.stringify({
+    sessionID, kind, time: Date.now(), correction: kind === "prompt" && isCorrection(event)
+  })
   const folder = join(dir,"inbox")
   const tmp = join(folder, randomUUID() + ".tmp")
   await mkdir(folder, { recursive:true, mode:0o700 })

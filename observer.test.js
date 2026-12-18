@@ -1,3 +1,5 @@
+import { DatabaseSync } from "node:sqlite"
+import { identify } from "./store.js"
 import test from "node:test"
 import assert from "node:assert/strict"
 import { mkdtempSync, rmSync, readFileSync, readdirSync } from "node:fs"
@@ -90,4 +92,22 @@ test("excludes Observer prompts and tools by session and by active agent", async
     const {sessions:rows}=db.activity()
     assert.deepEqual(rows.map(r=>[r.id,r.messages,r.tools,r.errors]),[["ses_builder",1,1,0]])
   } finally {db.close()}
+})
+
+test("joins only visible session labels and tolerates missing source", () => {
+  const dir = mkdtempSync(join(tmpdir(),"observer-meta-"))
+  try {
+    const path = join(dir,"source.db")
+    const rows = [{id:"a"},{id:"b"},{id:"c"}]
+    assert.deepEqual(identify(rows,path),rows)
+    const db = new DatabaseSync(path)
+    db.exec(`CREATE TABLE project(id,name); INSERT INTO project VALUES(1,'Ventas');
+      CREATE TABLE session_v2(id,agent,title,project_id,time_archived,metadata);
+      INSERT INTO session_v2 VALUES('a','bot-pedro','Informe',1,NULL,'private'),
+      ('b','bot-carlos','Bearer private',1,NULL,'private'),('c','other','hidden',1,1,'private');`)
+    db.close()
+    assert.deepEqual(identify(rows,path),[
+      {id:"a",agent:"bot-pedro",conversation:"Informe",project:"Ventas"},
+      {id:"b",agent:"bot-carlos",conversation:"",project:"Ventas"},{id:"c"}])
+  } finally { rmSync(dir,{recursive:true,force:true}) }
 })
