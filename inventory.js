@@ -1,5 +1,5 @@
 import { looksSecret } from "./sanitize.js"
-import { closeSync, lstatSync, openSync, readSync, readdirSync, realpathSync, fstatSync } from "node:fs"
+import { closeSync, constants, lstatSync, openSync, readSync, readdirSync, realpathSync, fstatSync } from "node:fs"
 import { createHash } from "node:crypto"
 import { join, sep } from "node:path"
 import { LIMITS } from "./config.js"
@@ -98,7 +98,7 @@ export function readWatchedFile(abs, realBot, limits = LIMITS) {
   }
   let fd
   try {
-    fd = openSync(abs, "r")
+    fd = openSync(abs, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0))
     const buffer = Buffer.alloc(size)
     let offset = 0
     while (offset < size) {

@@ -152,12 +152,13 @@ archivos como bajas.
 ## API HTTP
 
 Todo va por Tailscale, con `Authorization: Bearer <OBSERVER_TOKEN>` comparado en tiempo
-constante. Lectura y gestión requieren claves distintas; la primera no accede a los grupos, auditorías ni informe. No hay cookies ni cabeceras CORS.
+constante. Lectura y gestión requieren claves distintas; la primera no accede a los grupos, auditorías ni informe y tampoco puede usar `POST /v1/file`. No hay cookies ni cabeceras CORS.
 
 | Método | Ruta | Éxito | Errores |
 |---|---|---|---|
 | GET | `/v1/activity` | 200, contrato intacto del panel | 401, 500 |
 | GET | `/v1/overview` | 200 | 401 |
+| POST | `/v1/file` `{agentId,path,hash}` | 200 `{agentId,path,hash,content}` | 400, 403 `management_required`, 403 `read_only_path`, 404, 409, 413, 415, 422 |
 | POST | `/v1/propose` `{agentId,key,path,addition}` | 200 `{ok:true}` | 400, 403 `management_required`, 404, 409, 422, 429 |
 | POST | `/v1/weekly` `{}` | 200 `{ok:true,queued:N}` | 403, 503 |
 | POST | `/v1/review` `{sessionId}` | 200 `{ok:true}` | 400, 403, 429, 503 |
@@ -167,9 +168,9 @@ constante. Lectura y gestión requieren claves distintas; la primera no accede a
 
 Los fallos devuelven `{ "error": "<codigo>" }`. Códigos usados: `bad_request`,
 `bad_json`, `unsupported_media_type`, `body_too_large`, `cross_site`, `not_allowed`,
-`not_found`, `not_proposed`, `not_reversible`, `read_only_path`, `append_only`,
-`conflict`, `agent_unavailable`, `text_too_large`, `secret_detected`, `queue_full`,
-`reviewer_disabled`, `unavailable`, `internal`.
+`management_required`, `read_only_path`, `unsafe_path`, `not_found`, `not_proposed`,
+`not_reversible`, `append_only`, `conflict`, `agent_unavailable`, `text_too_large`,
+`secret_detected`, `queue_full`, `reviewer_disabled`, `unavailable`, `internal`.
 
 ### `GET /v1/overview`
 
@@ -207,6 +208,42 @@ Los fallos devuelven `{ "error": "<codigo>" }`. Códigos usados: `bad_request`,
 - `automation.error`: último código de fallo vigente; se limpia cuando una revisión
   vuelve a proponer o queda en `clear`.
 
+### `POST /v1/file`
+
+Lee el contenido Markdown actual de **un** archivo inventariado de un bot observado,
+sólo con credencial de gestión y el hash SHA-256 vigente.
+Es una operación de lectura: no modifica archivos, inventario, historial, cola ni
+metadatos, y no crea entradas de auditoría. Sirve para ver el contenido vigente
+—incluido `archive.md`, que sigue siendo de sólo lectura para escrituras— sin
+exponer otros archivos del bot.
+
+- **Cabeceras:** `Authorization: Bearer <clave de gestión>` y `Content-Type:
+  application/json`; mismo control `Origin`/`Sec-Fetch-Site` que el resto de POST y
+  cuerpo de hasta 8 KiB. La clave de lectura responde `403 management_required`.
+- **Pedido:** `{ "agentId": "bot-carlos", "path": "archive.md", "hash": "<sha256>" }`.
+  `agentId` debe ser un `bot-*` observado presente (nunca `bot-observer`);
+  `path` sólo puede ser `MEMORY.md`, `AGENTS.md`, `archive.md`, `topics/*.md` o
+  `.agents/skills/*/SKILL.md`; `hash` es obligatorio y debe ser SHA-256 en
+  hexadecimal minúscula de 64 caracteres.
+- **Respuesta 200:** `{ "agentId": "bot-carlos", "path": "archive.md", "hash": "<mismo hash>", "content": "# Archivo…" }`.
+  `content` es el texto UTF-8 completo del archivo actual (sin truncar); su hash
+  SHA-256 coincide con `hash`. Si el archivo supera **64 KiB** (65.536 bytes) responde
+  `422 text_too_large` y no devuelve contenido.
+- **Cambios y errores:** si el contenido actual no coincide con el hash enviado
+  (archivo editado o hash equivocado) responde `409 conflict` sin devolver texto.
+  Un pedido mal formado o hash faltante/mal formado da `400 bad_request`; archivo o
+  bot inexistente da `404 not_found`; ruta fuera de la lista o `bot-observer` da
+  `403 read_only_path`. Un symlink en el archivo o en un directorio padre, un
+  archivo no regular, un enlace duro múltiple o una ruta que sale del bot da
+  `409 unsafe_path`. Si el contenido parece un secreto (`looksSecret`) responde
+  `422 secret_detected` sin devolverlo ni persistirlo.
+- **Defensas reutilizadas:** descubrimiento real de bots, lista cerrada de Markdown
+  del inventario, verificación de cadena de directorios sin symlinks (con
+  `/proc/self/fd` en Linux), `O_NOFOLLOW`, comprobación de inodo/tamaño antes y
+  después de leer, `realpath` dentro del bot, validación UTF-8 y filtro de secretos.
+  `archive.md` se agrega sólo a la superficie de lectura; sigue fuera de la
+  superficie de escritura (`/v1/propose`, `/v1/approve` y `/v1/revert` lo rechazan).
+
 ## Modo local y modo modelo
 
 `reviewer.js` siempre puede analizar en **local**: lee la sesión, busca una instrucción
@@ -233,7 +270,8 @@ servicio local son responsabilidad de `reviewer.js`.
   escribe en el log ni en la base.
 - **Permisos**: `umask 077` en el arranque, directorio de estado `0700`, base `0600`,
   inbox `0700`/`0600`. La escritura de `MEMORY.md` conserva el modo del archivo original.
-- **Archivo histórico**: `archive.md` es de solo lectura. Instrucciones, temas y skills solo admiten cambios supervisados.
+- **Archivo histórico**: `archive.md` es de solo lectura para escritura: `POST /v1/file` puede leerlo con clave de gestión y hash, pero `propose`/`approve`/`revert` lo rechazan. Instrucciones, temas y skills solo admiten cambios supervisados.
+- **Lectura puntual**: `POST /v1/file` exige gestión y hash SHA-256 actual, sirve sólo Markdown del inventario (incluido `archive.md`) de hasta 64 KiB, no devuelve secretos ni sigue symlinks y no escribe archivos, base, historial ni metadatos.
 - **CSRF**: sólo `Authorization`; se rechaza cualquier `Origin` y un `Sec-Fetch-Site`
   distinto de `same-origin`/`none`; el POST exige `application/json` y un cuerpo de hasta
   8 KiB, salvo aprobación editada (400 000 bytes con escapes JSON).
@@ -260,6 +298,7 @@ servicio local son responsabilidad de `reviewer.js`.
 | Revisiones / historial en overview | 20 / 30 |
 | Cola automática | 50 (manual hasta 100) |
 | Cuerpo de un POST | 8 KiB; aprobación 400 000 bytes |
+| Contenido de `POST /v1/file` | 64 KiB (65.536 bytes) sin truncar; hash SHA-256 obligatorio |
 | Cadencia | inbox y cola 1 s; inventario al arrancar y por eventos de directorio agrupados en 300 ms. Si falla un observador, reintento y reconciliación en 15 s. No se recorre el proyecto del bot. |
 | Reintentos | 3 intentos, backoff 30 s; 20 postergaciones por agente ocupado |
 | Timeout de `reviewer.review` | 120 s |
@@ -287,7 +326,10 @@ Verificado con `node --test`: inventario y exclusión de symlinks, historial de 
 externos con autor `unknown`, altas y bajas, cola con línea base y dedup, aprobación
 *append only*, conflicto por edición concurrente, reversión, bloqueo de secretos, CSRF,
 límite de cuerpo, contrato de `/v1/overview`, compatibilidad exacta de `/v1/activity`, que
-los turnos no se persisten, y el recorrido completo con `reviewer.js` en modo local.
+los turnos no se persisten, la lectura `POST /v1/file` por hash actual (incluido
+`archive.md`), con gestión obligatoria, 409 por cambio, límite de 64 KiB, filtro de
+secretos, allowlist, rechazo de symlinks/junctions y sin escrituras, y el recorrido
+completo con `reviewer.js` en modo local.
 
 Las pruebas locales no acreditan la disponibilidad del proveedor ni el rendimiento del bot en producción.
 

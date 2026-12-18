@@ -1,7 +1,7 @@
 import test from "node:test"
 import assert from "node:assert/strict"
 import { createHash } from "node:crypto"
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs"
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs"
 import { createServer } from "node:http"
 import { tmpdir } from "node:os"
 import { dirname, join, normalize } from "node:path"
@@ -958,6 +958,200 @@ test("HTTP: read scope gets no diagnoses; proposal and approval are separate aut
   const h = ws.backend.overview().history.find(entry => entry.author === "approval")
   assert.equal((await request("a","revert",{id:h.id})).status, 200)
   assert.equal(content(), before)
+})
+
+test("file: management reads current inventoried Markdown by hash, including archive.md, without writes", async t => {
+  const ws = workspace(t)
+  ws.backend.scan()
+  const before = ws.backend.overview()
+  const fileTimes = Object.fromEntries(before.agents[0].files.map(file => [file.path, statSync(ws.botPath(file.path)).mtimeMs]))
+  const server = createServer(handler(ws.backend, "r".repeat(40), "a".repeat(40)))
+  await new Promise((resolve, reject) => server.once("error", reject).listen(0, "127.0.0.1", resolve))
+  t.after(() => new Promise(resolve => server.close(resolve)))
+  const url = "http://127.0.0.1:" + server.address().port + "/v1/file"
+  const manage = { authorization: "Bearer " + "a".repeat(40), "content-type": "application/json" }
+  const post = data => fetch(url, { method: "POST", headers: manage, body: JSON.stringify(data) })
+  const expected = {
+    "AGENTS.md": FILES["AGENTS.md"],
+    "MEMORY.md": MEMORY,
+    "archive.md": FILES["archive.md"],
+    "topics/ventas.md": FILES["topics/ventas.md"],
+    ".agents/skills/ayuda/SKILL.md": FILES[".agents/skills/ayuda/SKILL.md"]
+  }
+  assert.deepEqual(before.agents[0].files.map(file => file.path), Object.keys(expected).sort())
+  for (const file of before.agents[0].files) {
+    const response = await post({ agentId: "bot-carlos", path: file.path, hash: file.hash })
+    assert.equal(response.status, 200)
+    assert.equal(response.headers.get("content-type"), "application/json")
+    assert.equal(response.headers.get("cache-control"), "no-store")
+    assert.equal(response.headers.get("x-content-type-options"), "nosniff")
+    const body = await response.json()
+    assert.deepEqual(Object.keys(body).sort(), ["agentId", "content", "hash", "path"])
+    assert.deepEqual(body, { agentId: "bot-carlos", path: file.path, hash: file.hash, content: expected[file.path] })
+  }
+  assert.deepEqual(ws.backend.overview(), before, "reading does not write inventory, history, metadata or queue")
+  for (const file of before.agents[0].files) {
+    assert.equal(statSync(ws.botPath(file.path)).mtimeMs, fileTimes[file.path], file.path + " is untouched")
+  }
+
+  const stale = await post({ agentId: "bot-carlos", path: "archive.md", hash: createHash("sha256").update("otro").digest("hex") })
+  assert.equal(stale.status, 409)
+  assert.deepEqual(await stale.json(), { error: "conflict" })
+
+  const secret = "Bearer fake-secret-value\n"
+  writeFileSync(ws.botPath("archive.md"), secret)
+  const secretHash = createHash("sha256").update(secret).digest("hex")
+  const hidden = await post({ agentId: "bot-carlos", path: "archive.md", hash: secretHash })
+  assert.equal(hidden.status, 422)
+  const hiddenBody = await hidden.text()
+  assert.deepEqual(JSON.parse(hiddenBody), { error: "secret_detected" })
+  assert.ok(!hiddenBody.includes("fake-secret-value"))
+  assert.ok(!hiddenBody.includes(secretHash))
+})
+
+test("file: requires management, same-site JSON and bounded bodies", async t => {
+  const ws = workspace(t)
+  ws.backend.scan()
+  const file = ws.backend.overview().agents[0].files.find(entry => entry.path === "archive.md")
+  const input = { agentId: "bot-carlos", path: "archive.md", hash: file.hash }
+  const server = createServer(handler(ws.backend, "r".repeat(40), "a".repeat(40)))
+  await new Promise((resolve, reject) => server.once("error", reject).listen(0, "127.0.0.1", resolve))
+  t.after(() => new Promise(resolve => server.close(resolve)))
+  const url = "http://127.0.0.1:" + server.address().port + "/v1/file"
+  const manage = { authorization: "Bearer " + "a".repeat(40) }
+  const read = { authorization: "Bearer " + "r".repeat(40) }
+  const json = { ...manage, "content-type": "application/json" }
+
+  assert.equal((await fetch(url, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(input) })).status, 401)
+  assert.equal((await fetch(url, { method: "GET", headers: read })).status, 404)
+  assert.equal((await fetch(url, { headers: manage })).status, 404)
+  const limited = await fetch(url, { method: "POST", headers: { ...read, "content-type": "application/json" }, body: JSON.stringify(input) })
+  assert.equal(limited.status, 403)
+  assert.deepEqual(await limited.json(), { error: "management_required" })
+  assert.equal((await fetch(url, { method: "POST", headers: manage, body: JSON.stringify(input) })).status, 415)
+  const origin = await fetch(url, { method: "POST", headers: { ...json, Origin: "https://evil.example" }, body: JSON.stringify(input) })
+  assert.equal(origin.status, 403)
+  assert.deepEqual(await origin.json(), { error: "cross_site" })
+  assert.equal((await fetch(url, { method: "POST", headers: { ...json, "Sec-Fetch-Site": "cross-site" }, body: JSON.stringify(input) })).status, 403)
+  assert.equal((await fetch(url, { method: "POST", headers: { ...json, "Sec-Fetch-Site": "same-origin" }, body: JSON.stringify(input) })).status, 200)
+  const huge = await fetch(url, { method: "POST", headers: json, body: JSON.stringify({ ...input, pad: "x".repeat(9_000) }) })
+  assert.equal(huge.status, 413)
+  assert.deepEqual(await huge.json(), { error: "body_too_large" })
+  const badJson = await fetch(url, { method: "POST", headers: json, body: "{" })
+  assert.equal(badJson.status, 400)
+  assert.deepEqual(await badJson.json(), { error: "bad_json" })
+  for (const body of [{}, { ...input, hash: undefined }, { ...input, hash: "" }, { ...input, hash: "abc" },
+    { ...input, hash: "A".repeat(64) }, { ...input, agentId: 7 }, { ...input, path: 7 }]) {
+    const response = await fetch(url, { method: "POST", headers: json, body: JSON.stringify(body) })
+    assert.equal(response.status, 400)
+    assert.deepEqual(await response.json(), { error: "bad_request" })
+  }
+  const nullBody = await fetch(url, { method: "POST", headers: json, body: "null" })
+  assert.equal(nullBody.status, 400)
+  assert.deepEqual(await nullBody.json(), { error: "bad_json" })
+  for (const path of [".env", ".nb", "../AGENTS.md", "topics/../AGENTS.md", "topics\\ventas.md",
+    ".agents/skills/ayuda/run.js", ".agents/skills/ayuda/notas.md", "notes.md", "AGENTS.md\n"]) {
+    const response = await fetch(url, { method: "POST", headers: json, body: JSON.stringify({ ...input, path }) })
+    assert.equal(response.status, 403)
+    assert.deepEqual(await response.json(), { error: "read_only_path" })
+  }
+  const observer = await fetch(url, { method: "POST", headers: json, body: JSON.stringify({ ...input, agentId: "bot-observer" }) })
+  assert.equal(observer.status, 403)
+  assert.deepEqual(await observer.json(), { error: "read_only_path" })
+  const unknown = await fetch(url, { method: "POST", headers: json, body: JSON.stringify({ ...input, agentId: "bot-pedro" }) })
+  assert.equal(unknown.status, 404)
+  assert.deepEqual(await unknown.json(), { error: "not_found" })
+})
+
+test("file: mandatory hash conflicts on change and enforces allowlist, 64 KiB and secrets", t => {
+  const ws = workspace(t)
+  ws.backend.scan()
+  const hashOf = value => createHash("sha256").update(value).digest("hex")
+  const read = (path, hash) => ws.backend.readFile({ agentId: "bot-carlos", path, hash })
+  const archive = FILES["archive.md"]
+  assert.deepEqual(read("archive.md", hashOf(archive)), {
+    agentId: "bot-carlos", path: "archive.md", hash: hashOf(archive), content: archive
+  })
+  assert.equal(errorCode(() => ws.backend.readFile({ agentId: "bot-carlos", path: "archive.md" })), "bad_request")
+  assert.equal(errorCode(() => read("archive.md", hashOf("otro contenido"))), "conflict")
+
+  const previous = FILES["topics/ventas.md"]
+  const changed = "# Ventas\n\n- precios actualizados\n"
+  writeFileSync(ws.botPath("topics/ventas.md"), changed)
+  assert.equal(errorCode(() => read("topics/ventas.md", hashOf(previous))), "conflict")
+  assert.equal(errorCode(() => read("topics/ventas.md", hashOf(changed))), "conflict")
+  writeFileSync(ws.botPath("topics/nuevo.md"), changed)
+  assert.equal(errorCode(() => read("topics/nuevo.md", hashOf(changed))), "not_found")
+  ws.backend.scan()
+  assert.equal(read("topics/ventas.md", hashOf(changed)).content, changed)
+  assert.equal(errorCode(() => read("topics/inexistente.md", hashOf("x"))), "not_found")
+  assert.equal(errorCode(() => read(".agents/skills/inexistente/SKILL.md", hashOf("x"))), "not_found")
+
+  const exactly = "a".repeat(65_536)
+  writeFileSync(ws.botPath("AGENTS.md"), exactly)
+  ws.backend.scan()
+  assert.deepEqual(read("AGENTS.md", hashOf(exactly)), {
+    agentId: "bot-carlos", path: "AGENTS.md", hash: hashOf(exactly), content: exactly
+  })
+  const tooLarge = "a".repeat(65_537)
+  writeFileSync(ws.botPath("AGENTS.md"), tooLarge)
+  assert.equal(errorCode(() => read("AGENTS.md", hashOf(tooLarge))), "text_too_large")
+
+  const secret = "token: abcdefghijk123\n"
+  writeFileSync(ws.botPath("archive.md"), secret)
+  assert.equal(errorCode(() => read("archive.md", hashOf(archive))), "conflict", "a changed file conflicts even if it now looks secret")
+  assert.equal(errorCode(() => read("archive.md", hashOf(secret))), "secret_detected")
+
+  for (const name of ["OPENAI_API_KEY", "DB_PASSWORD", "AWS_SECRET_ACCESS_KEY"]) {
+    const sensitive = name + "=example-test-only"
+    writeFileSync(ws.botPath("archive.md"), sensitive)
+    assert.equal(errorCode(() => read("archive.md", hashOf(sensitive))), "secret_detected")
+  }
+  const invalidUtf8 = Buffer.from([0xff, 0xfe, 0x80])
+  writeFileSync(ws.botPath("archive.md"), invalidUtf8)
+  assert.equal(errorCode(() => read("archive.md", hashOf(invalidUtf8))), "unsafe_path")
+
+  writeFileSync(ws.botPath(".env"), "API_KEY=private")
+  writeFileSync(ws.botPath("notes.md"), "# fuera del inventario\n")
+  for (const path of [".env", "notes.md", "archive.md.bak", "../AGENTS.md", "topics/../AGENTS.md",
+    "topics\\ventas.md", ".agents/skills/ayuda/run.js", ".agents/skills/ayuda/notas.md"]) {
+    assert.equal(errorCode(() => read(path, hashOf("x"))), "read_only_path")
+  }
+  assert.equal(errorCode(() => ws.backend.readFile({ agentId: "bot-observer", path: "AGENTS.md", hash: hashOf(exactly) })), "read_only_path")
+  assert.equal(errorCode(() => ws.backend.readFile({ agentId: "bot-fantasma", path: "AGENTS.md", hash: hashOf(exactly) })), "not_found")
+  assert.equal(errorCode(() => ws.backend.readFile({ agentId: "Carlos", path: "AGENTS.md", hash: hashOf(exactly) })), "read_only_path")
+  assert.equal(errorCode(() => read("archive.md", "z".repeat(64))), "bad_request")
+  assert.equal(errorCode(() => ws.backend.readFile({ agentId: "bot-carlos", path: 7, hash: hashOf(archive) })), "bad_request")
+})
+
+test("file: symlinked targets and swapped parent directories are never read", t => {
+  const ws = workspace(t)
+  ws.backend.scan()
+  const hashOf = value => createHash("sha256").update(value).digest("hex")
+  unlinkSync(ws.botPath("archive.md"))
+  let linked = false
+  try {
+    symlinkSync(ws.botPath("AGENTS.md"), ws.botPath("archive.md"))
+    linked = true
+  } catch {}
+  if (linked) {
+    assert.equal(errorCode(() => ws.backend.readFile({ agentId: "bot-carlos", path: "archive.md", hash: hashOf(FILES["AGENTS.md"]) })), "unsafe_path")
+  } else {
+    // Without file-symlink privileges (eg. Windows without Developer Mode), a
+    // directory junction still checks the target's symlink rejection.
+    const targetDir = join(ws.root, "outside-target")
+    mkdirSync(targetDir)
+    symlinkSync(targetDir, ws.botPath("archive.md"), "junction")
+    assert.equal(errorCode(() => ws.backend.readFile({ agentId: "bot-carlos", path: "archive.md", hash: hashOf(FILES["archive.md"]) })), "unsafe_path")
+  }
+
+  const outside = join(ws.root, "outside")
+  mkdirSync(outside)
+  writeFileSync(join(outside, "ventas.md"), FILES["topics/ventas.md"])
+  rmSync(ws.botPath("topics"), { recursive: true, force: true })
+  symlinkSync(outside, ws.botPath("topics"), process.platform === "win32" ? "junction" : "dir")
+  assert.equal(errorCode(() => ws.backend.readFile({ agentId: "bot-carlos", path: "topics/ventas.md", hash: hashOf(FILES["topics/ventas.md"]) })), "unsafe_path")
+  assert.equal(readFileSync(join(outside, "ventas.md"), "utf8"), FILES["topics/ventas.md"])
 })
 
 test("fixed preferences respect conflicting instructions and previously reverted changes", async t => {

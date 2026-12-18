@@ -48,7 +48,7 @@ export function boundedText(value, max = 65_536) {
 }
 
 const SECRETS = [
-  /\bbearer\s+\S+|github_pat_[\w-]+|\b(?:password|passwd|token|secret|api[_-]?key)\s*[:=]\s*\S+/i,
+  /\bbearer\s+\S+|github_pat_[\w-]+|(?:\b|_)(?:password|passwd|token|secret|secret_access_key|api[_-]?key)\s*[:=]\s*\S+/i,
   /-----BEGIN [A-Z ]*PRIVATE KEY-----/,
   /\bsk-[A-Za-z0-9_-]{16,}/,
   /\bgh[pousr]_[A-Za-z0-9]{20,}/,

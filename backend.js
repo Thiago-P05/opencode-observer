@@ -1,19 +1,21 @@
-import { surface, withTarget, fixedPreference } from "./policy.js"
+import { surface, readSurface, withTarget, withReadTarget, fixedPreference } from "./policy.js"
 import { initLearning, exportLearning } from "./learning.js"
 import { createHash, randomBytes } from "node:crypto"
-import { closeSync, constants, fchmodSync, fchownSync, fsyncSync, fstatSync, openSync, lstatSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs"
+import { closeSync, constants, fchmodSync, fchownSync, fsyncSync, fstatSync, openSync, lstatSync, readFileSync, realpathSync, renameSync, unlinkSync, writeFileSync } from "node:fs"
 import { dirname, join } from "node:path"
 import * as catalog from "./catalog.js"
 import { reconcileBot } from "./changes.js"
 import { LIMITS } from "./config.js"
 import { HttpError } from "./errors.js"
-import { discoverBots, readMemory, scanBotFiles } from "./inventory.js"
+import { discoverBots, readMemory, readWatchedFile, scanBotFiles } from "./inventory.js"
 import { newId } from "./ids.js"
 import { buildOverview, publicGroups } from "./overview.js"
 import { automate } from "./queue.js"
 import { auditOnce, nextWeeklyAt, queueWeekly, recoverAudits } from "./audits.js"
 import { isBotAgent, isObservedBot, isSessionId, looksSecret } from "./sanitize.js"
 import { reviewOnce, appendMemory } from "./worker.js"
+
+const FILE_HASH = /^[0-9a-f]{64}$/
 
 function sha256(value) {
   return createHash("sha256").update(value).digest("hex")
@@ -398,8 +400,54 @@ export function createBackend({ store, cfg, reviewer = null, limits = {}, clock 
     })
   }
 
+  // Management reads one current inventoried Markdown file only when it knows
+  // the expected hash. It goes through the same inventory allowlist, bot
+  // discovery, parent-chain, symlink and secret defenses; nothing is written.
+  function readFile(input) {
+    if (!input || typeof input !== "object" || Array.isArray(input)) throw new HttpError(400, "bad_request")
+    const { agentId, path, hash } = input
+    if (typeof agentId !== "string" || typeof path !== "string" || typeof hash !== "string")
+      throw new HttpError(400, "bad_request")
+    if (!isObservedBot(agentId) || !readSurface(path)) throw new HttpError(403, "read_only_path")
+    if (!FILE_HASH.test(hash)) throw new HttpError(400, "bad_request")
+    const bot = findBot(agentId)
+    if (!bot) throw new HttpError(404, "not_found")
+    const maxContent = Math.min(l.maxText ?? LIMITS.maxText, l.maxMemoryBytes ?? LIMITS.maxMemoryBytes)
+    return withReadTarget(bot, path, (target, check) => {
+      let stat
+      try {
+        stat = lstatSync(target)
+      } catch (error) {
+        if (error.code === "ENOENT") throw new HttpError(404, "not_found")
+        throw new HttpError(409, "unsafe_path")
+      }
+      if (!stat.isFile() || stat.isSymbolicLink() || stat.nlink !== 1) throw new HttpError(409, "unsafe_path")
+      if (stat.size > maxContent) throw new HttpError(422, "text_too_large")
+      let realBot
+      try {
+        realBot = realpathSync(bot.dir)
+      } catch {
+        throw new HttpError(409, "unsafe_path")
+      }
+      const file = readWatchedFile(target, realBot, { ...l, maxReadBytes: maxContent, maxSnapshotBytes: maxContent })
+      if (!file) throw new HttpError(409, "unsafe_path")
+      if (file.oversized || file.size > maxContent) throw new HttpError(422, "text_too_large")
+      if (file.hash !== hash) throw new HttpError(409, "conflict")
+      // readWatchedFile returns null text for a secret match; it never carries
+      // the sensitive snapshot further or persists it.
+      if (file.text === null) throw new HttpError(422, "secret_detected")
+      if (sha256(Buffer.from(file.text, "utf8")) !== file.hash) throw new HttpError(409, "unsafe_path")
+      check()
+      const indexed = catalog.fileOf(db, agentId, path)
+      if (!indexed?.present) throw new HttpError(404, "not_found")
+      if (indexed.hash !== file.hash) throw new HttpError(409, "conflict")
+      return { agentId, path, hash: file.hash, content: file.text }
+    })
+  }
+
   return {
     propose,
+    readFile,
     activity: () => store.activity(),
     overview: () => buildOverview({ db, limits: l, enabled: enabled(), mode: mode(), autoMemory: enabled() && cfg.autoMemory === true }),
     scan,

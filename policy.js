@@ -14,21 +14,33 @@ export function surface(path) {
   return null
 }
 
+// The inventory also lists archive.md as read-only. Reads may request it with a
+// known hash; surface() remains the write allowlist and never accepts it.
+export function readSurface(path) {
+  if (typeof path !== "string" || /[\r\n]/.test(path)) return null
+  if (path === "archive.md") return "archive"
+  return surface(path)
+}
+
 // Bind the entire parent chain on Linux (VPS), not a user-supplied absolute path.
 // Re-check identity before rename. Never allow a symlink, even within one bot.
-export function withTarget(bot, path, work) {
-  if (!surface(path)) throw new HttpError(403, "read_only_path")
+function bindTarget(bot, path, allowed, work, missing = false) {
+  if (!allowed(path)) throw new HttpError(403, "read_only_path")
   const names = path.split("/")
   const file = names.pop()
   const handles = []
   const parents = []
   const unsafe = () => { throw new HttpError(409, "unsafe_path") }
+  const absent = error => {
+    if (missing && error?.code === "ENOENT") throw new HttpError(404, "not_found")
+  }
   let dir
   try {
     try {
       for (const name of [bot.dir, ...names]) {
         const absolute = dir ? join(dir, name) : name
-        const stat = lstatSync(absolute)
+        let stat
+        try { stat = lstatSync(absolute) } catch (error) { absent(error); throw error }
         if (!stat.isDirectory() || stat.isSymbolicLink()) unsafe()
         parents.push({ absolute, stat })
         dir = absolute
@@ -40,7 +52,10 @@ export function withTarget(bot, path, work) {
           dir = "/proc/self/fd/" + fd
         }
       }
-    } catch { unsafe() }
+    } catch (error) {
+      if (error instanceof HttpError) throw error
+      unsafe()
+    }
     function check() {
       try {
         for (const { absolute, stat } of parents) {
@@ -55,6 +70,14 @@ export function withTarget(bot, path, work) {
   } finally {
     for (const fd of handles.reverse()) closeSync(fd)
   }
+}
+
+export function withTarget(bot, path, work) {
+  return bindTarget(bot, path, surface, work)
+}
+
+export function withReadTarget(bot, path, work) {
+  return bindTarget(bot, path, readSurface, work, true)
 }
 
 // No free-form text or model output enters unattended writes.

@@ -66,6 +66,7 @@ const POST_ROUTES = {
     return store.requestReview(body.sessionId)
   },
   "/v1/propose": (store, body) => store.propose(body),
+  "/v1/file": (store, body) => store.readFile(body),
   "/v1/weekly": (store, body) => store.requestWeekly(),
   "/v1/approve": (store, body) => {
     if (!isId(body.id)) throw new HttpError(400, "bad_request")
