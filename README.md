@@ -11,7 +11,7 @@ Observer revisa conversaciones de bots, identifica problemas repetidos y propone
 
 ## Primera instalación en el VPS
 
-1. Usá el usuario de Linux que ejecuta OpenCode. Verificá `~/.local/share/opencode/opencode.db` o configurá `OBSERVER_SOURCE_DB`. Los scripts están adaptados al VPS original: revisá la dirección de Tailscale, la ruta de Node 24.21.0, el destino SSH y la URL del panel antes de usarlos en otro equipo.
+1. Usá el usuario de Linux que ejecuta OpenCode. Verificá `~/.local/share/opencode/opencode.db` o configurá `OBSERVER_SOURCE_DB`. Los scripts asumen Linux con systemd de usuario y OpenCode instalado; revisá la ruta de Node en `install-vps.sh`, el nombre del servicio y la dirección de enlace antes de usarlos en otro equipo.
 2. En una instalación nueva ejecutá `bash install-vps.sh` desde este repositorio. Instala dependencias, corre pruebas, copia el plugin, genera dos credenciales privadas y habilita el servicio systemd de usuario. Para instalaciones existentes usá la [actualización supervisada](#actualización-supervisada).
 3. Recargá OpenCode para cargar el recolector. Para activar IA configurá `OBSERVER_LLM=1` en el entorno del servicio y reinicialo. Puede generar costos y compartir fragmentos de conversaciones con el proveedor.
 4. Comprobá `systemctl --user is-active opencode-observer.service`. En Rune configurá la credencial de lectura o gestión, pulsá **Actualizar** y verificá el inventario en **Agentes**. No subas perfiles privados, claves, bases ni conversaciones a Git.
@@ -151,7 +151,7 @@ archivos como bajas.
 
 ## API HTTP
 
-Todo va por Tailscale, con `Authorization: Bearer <OBSERVER_TOKEN>` comparado en tiempo
+Todo va por la red privada (por ejemplo, Tailscale), con `Authorization: Bearer <OBSERVER_TOKEN>` comparado en tiempo
 constante. Lectura y gestión requieren claves distintas; la primera no accede a los grupos, auditorías ni informe y tampoco puede usar `POST /v1/file`. No hay cookies ni cabeceras CORS.
 
 | Método | Ruta | Éxito | Errores |
@@ -177,19 +177,19 @@ Los fallos devuelven `{ "error": "<codigo>" }`. Códigos usados: `bad_request`,
 ```json
 {
   "agents": [{
-    "id": "bot-carlos",
-    "name": "Carlos",
+    "id": "bot-ejemplo",
+    "name": "Agente de ejemplo",
     "files": [{ "path": "MEMORY.md", "updatedAt": 0, "versions": 1, "hash": "hex" }],
     "lastReviewAt": 0,
     "lastChangeAt": 0
   }],
   "reviews": [{
-    "id": "r1765670000000-a1b2c3", "agentId": "bot-carlos", "sessionId": "ses_...",
+    "id": "r1765670000000-a1b2c3", "agentId": "bot-ejemplo", "sessionId": "ses_...",
     "trigger": "manual", "status": "proposed", "summary": "...", "path": "MEMORY.md",
     "before": "texto completo", "after": "texto completo", "createdAt": 0
   }],
   "history": [{
-    "id": "h1765670000000-d4e5f6", "agentId": "bot-carlos", "path": "MEMORY.md",
+    "id": "h1765670000000-d4e5f6", "agentId": "bot-ejemplo", "path": "MEMORY.md",
     "author": "unknown", "before": "...", "after": "...", "createdAt": 0
   }],
   "automation": { "enabled": true, "mode": "local", "lastRunAt": 0, "error": "" }
@@ -220,12 +220,12 @@ exponer otros archivos del bot.
 - **Cabeceras:** `Authorization: Bearer <clave de gestión>` y `Content-Type:
   application/json`; mismo control `Origin`/`Sec-Fetch-Site` que el resto de POST y
   cuerpo de hasta 8 KiB. La clave de lectura responde `403 management_required`.
-- **Pedido:** `{ "agentId": "bot-carlos", "path": "archive.md", "hash": "<sha256>" }`.
+- **Pedido:** `{ "agentId": "bot-ejemplo", "path": "archive.md", "hash": "<sha256>" }`.
   `agentId` debe ser un `bot-*` observado presente (nunca `bot-observer`);
   `path` sólo puede ser `MEMORY.md`, `AGENTS.md`, `archive.md`, `topics/*.md` o
   `.agents/skills/*/SKILL.md`; `hash` es obligatorio y debe ser SHA-256 en
   hexadecimal minúscula de 64 caracteres.
-- **Respuesta 200:** `{ "agentId": "bot-carlos", "path": "archive.md", "hash": "<mismo hash>", "content": "# Archivo…" }`.
+- **Respuesta 200:** `{ "agentId": "bot-ejemplo", "path": "archive.md", "hash": "<mismo hash>", "content": "# Archivo…" }`.
   `content` es el texto UTF-8 completo del archivo actual (sin truncar); su hash
   SHA-256 coincide con `hash`. Si el archivo supera **64 KiB** (65.536 bytes) responde
   `422 text_too_large` y no devuelve contenido.
@@ -314,11 +314,10 @@ OBSERVER_STATE_ROOT=... OBSERVER_BOTS_ROOT=... OBSERVER_SOURCE_DB=... node serve
 
 Variables: `OBSERVER_TOKEN` (obligatoria, 32 a 128 caracteres `[A-Za-z0-9_-]`),
 `OBSERVER_STATE_ROOT`, `OBSERVER_BOTS_ROOT`, `OBSERVER_SOURCE_DB` (las tres absolutas),
-`OBSERVER_AUTOMATION=0` para apagar la cola automática. `OBSERVER_LLM=1` lo interpreta
-`reviewer.js`.
+`OBSERVER_BIND` (dirección local para escuchar) y `OBSERVER_AUTOMATION=0` para apagar la cola
+automática. `OBSERVER_LLM=1` lo interpreta `reviewer.js`.
 
-`server.js` exige la dirección `127.0.0.1` en `tailscale0` y escucha en
-`8790`; si la interfaz no está, no arranca.
+`server.js` escucha en `8790`. Si `OBSERVER_BIND` está definida, enlaza esa dirección IPv4 local; si no, usa la primera IPv4 de `tailscale0` y, cuando no existe, `127.0.0.1`. Una dirección fuera de loopback debe pertenecer a `tailscale0` o el arranque falla.
 
 ## Verificado y no verificado
 
@@ -335,7 +334,7 @@ Las pruebas locales no acreditan la disponibilidad del proveedor ni el rendimien
 
 ## Actualización supervisada
 
-Desde PowerShell ejecutá `./deploy-supervised.ps1` en este directorio. Conservá la clave de lectura actual para consultar métricas, versiones y fechas. Para revisar contenido o gestionar propuestas, usá en el mismo campo de Ajustes la nueva clave privada de gestión del VPS (`~/.local/state/opencode-observer/management.key`, modo 0600). No la compartas en el chat. Ningún POST acepta la clave de lectura. Si no existe la clave de gestión, no se permiten cambios. El historial privado se conserva hasta su eliminación administrativa; el límite de la vista no purga la base.
+Desde PowerShell ejecutá `./deploy-supervised.ps1 -Vps usuario@tu-host-tailscale` (o definí `OBSERVER_VPS`) en este directorio. Conservá la clave de lectura actual para consultar métricas, versiones y fechas. Para revisar contenido o gestionar propuestas, usá en el mismo campo de Ajustes la nueva clave privada de gestión del VPS (`~/.local/state/opencode-observer/management.key`, modo 0600). No la compartas en el chat. Ningún POST acepta la clave de lectura. Si no existe la clave de gestión, no se permiten cambios. El historial privado se conserva hasta su eliminación administrativa; el límite de la vista no purga la base.
 
 La actualización reinicia sólo el servicio de métricas. Para que la señal de correcciones del plugin entre en vigencia, recargá OpenCode en el VPS. No cambia los permisos de los bots. La tabla events conserva sus cuatro columnas para permitir volver al binario anterior. El primer inventario usa fechas de archivo y no prueba autoría ni reconstruye versiones pasadas.
 
@@ -360,3 +359,7 @@ Después de las auditorías de la semana, `GET /v1/overview` incluye `report` co
 - **Cambios aplicados:** entradas del historial del período, diferenciando aprobaciones/reversiones mediante Observer de cambios externos detectados.
 
 El informe se muestra en **Informes** y no modifica archivos.
+
+## Licencia
+
+MIT. Ver [LICENSE](LICENSE).

@@ -26,10 +26,13 @@ try {
 }
 
 const backend = createBackend({ store, cfg, reviewer })
-const address = "127.0.0.1"
+const tailscale = (networkInterfaces().tailscale0 || []).filter(iface => iface.family === "IPv4")
+const configuredAddress = (process.env.OBSERVER_BIND || "").trim()
+const address = configuredAddress || tailscale[0]?.address || "127.0.0.1"
+const loopback = new Set(["127.0.0.1", "::1", "localhost"])
 
-if (!networkInterfaces().tailscale0?.some(iface => iface.address === address)) {
-  throw new Error("Observer: expected Tailscale interface unavailable")
+if (!loopback.has(address) && !tailscale.some(iface => iface.address === address)) {
+  throw new Error("Observer: bind address unavailable on tailscale0; set OBSERVER_BIND to a local Tailscale IPv4")
 }
 
 const knowledge = watchKnowledge(cfg.botsRoot,backend.scan)

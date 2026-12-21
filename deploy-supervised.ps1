@@ -1,4 +1,5 @@
 # Run from PowerShell on the workstation. The server must already be provisioned.
+param([string]$Vps = $env:OBSERVER_VPS)
 $ErrorActionPreference = 'Stop'
 Push-Location $PSScriptRoot
 $archive = Join-Path $env:TEMP ("observer-" + [guid]::NewGuid() + ".tgz")
@@ -7,7 +8,8 @@ try {
     tar.exe -czf $archive package.json deploy-supervised.sh @files
     if ($LASTEXITCODE) { throw "No se pudo preparar la actualización" }
     $dst = ".local/state/opencode-observer/rollout-" + [guid]::NewGuid().ToString("N")
-    $vps = "usuario@host-privado"
+    if (-not $Vps) { throw "Definí OBSERVER_VPS o pasá -Vps, por ejemplo usuario@host-tailscale" }
+    $vps = $Vps
     ssh -o ConnectTimeout=10 $vps "umask 077; mkdir ~/$dst"
     if ($LASTEXITCODE) { throw "No se pudo crear el directorio de preparación" }
     scp -o ConnectTimeout=10 $archive "${vps}:$dst/update.tgz"

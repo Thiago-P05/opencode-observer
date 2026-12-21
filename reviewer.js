@@ -126,6 +126,14 @@ const prs = /\b(?:prs?|pull requests?)\b/i
 const links = /enlace|link|clic|bot[oó]n|botn|url/i
 const preference = "Al mencionar una pull request (PR), incluí siempre el enlace directo y clickeable a GitHub."
 
+// Loopback or Tailscale CGNAT (100.64.0.0/10) only: never expose the local password elsewhere.
+function allowedServiceHost(hostname) {
+  if (["127.0.0.1", "[::1]", "localhost"].includes(hostname)) return true
+  const octets = hostname.split(".")
+  if (octets.length !== 4 || !octets.every(part => /^\d{1,3}$/.test(part) && Number(part) <= 255)) return false
+  return Number(octets[0]) === 100 && Number(octets[1]) >= 64 && Number(octets[1]) <= 127
+}
+
 // Stateless text generation with the Observer's selected model. No session,
 // history, tools, filesystem or permissions are attached to this call.
 async function generate(home, prompt, variantOverride) {
@@ -137,7 +145,7 @@ async function generate(home, prompt, variantOverride) {
   if (!model) throw Error("observer_model_unavailable")
   const service = JSON.parse(readFileSync(join(home, ".local/state/opencode/service.json"), "utf8"))
   const url = new URL(service.url)
-  if (!["127.0.0.1", "127.0.0.1", "[::1]"].includes(url.hostname) || url.protocol !== "http:"
+  if (!allowedServiceHost(url.hostname) || url.protocol !== "http:"
       || !url.port || url.username || url.password || !service.password) throw Error("invalid_service")
   const response = await fetch(new URL("/api/experimental/generate/text", url), {
     method: "POST", redirect: "error", signal: AbortSignal.timeout(180000),

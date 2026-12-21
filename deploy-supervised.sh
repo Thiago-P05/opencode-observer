@@ -40,12 +40,14 @@ systemctl --user restart "$unit"
 # Use systemd's normal startup checks; no credential is passed on the command line.
 node --input-type=module <<'JS'
 import {readFileSync} from "node:fs"
+import {networkInterfaces} from "node:os"
 import {setTimeout as delay} from "node:timers/promises"
 const token=readFileSync(process.env.HOME+"/.local/state/opencode-observer/credentials","utf8").match(/^OBSERVER_TOKEN=([\w-]+)$/m)?.[1]
 if(!token) throw Error("missing credential")
 await delay(1500)
 for(const endpoint of ["activity","overview"]){
-  const url="http://127.0.0.1:8790/v1/"+endpoint
+  const bind=process.env.OBSERVER_BIND || networkInterfaces().tailscale0?.find(i=>i.family==="IPv4")?.address || "127.0.0.1"
+  const url="http://"+bind+":8790/v1/"+endpoint
   const request=headers=>fetch(url,{headers,redirect:"error",signal:AbortSignal.timeout(5000)})
   if ((await request({})).status!==401) throw Error("auth check failed")
   const response=await request({Authorization:"Bearer "+token})
@@ -53,7 +55,7 @@ for(const endpoint of ["activity","overview"]){
   const data=await response.json()
   if(endpoint==="activity") console.log("Sessions:",data.sessions.length)
   else {
-    if (!data.agents.some(a=>a.id==="bot-carlos" && a.files.some(f=>f.path==="MEMORY.md"))) throw Error("inventory unavailable")
+    if (!data.agents.some(a=>Array.isArray(a.files) && a.files.some(f=>f.path==="MEMORY.md"))) throw Error("inventory unavailable")
     console.log("Agents:",data.agents.length,"Reviews:",data.reviews.length,"Changes:",data.history.length)
   }
 }
