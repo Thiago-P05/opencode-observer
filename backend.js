@@ -153,7 +153,7 @@ export function createBackend({ store, cfg, reviewer = null, limits = {}, clock 
               applyReview(reviewed.id, undefined, "automatic")
               reviewed.status = "applied"
             } catch { catalog.metaSet(db, "lastError", "auto_memory_blocked") }
-          } else if (evals && typeof evals.onProposed === "function") {
+          } else if (enabled() && evals && typeof evals.onProposed === "function") {
             try { evals.onProposed(reviewed.id) } catch {}
           }
           publish()
@@ -184,7 +184,7 @@ export function createBackend({ store, cfg, reviewer = null, limits = {}, clock 
             .finally(() => { auditActive = false; lastAuditAt = clock() })
         }
       }
-      if (evals && typeof evals.tick === "function") {
+      if (enabled() && evals && typeof evals.tick === "function") {
         try { void evals.tick().catch(() => {}) } catch {}
       }
       return { collected: events.length, queued, reviewed, audited, weeklyQueued }
@@ -258,7 +258,7 @@ export function createBackend({ store, cfg, reviewer = null, limits = {}, clock 
         hash_before,hash_after,created_at,updated_at,next_at)
         VALUES(?,?,?,'diagnosis','proposed',?,?,?,?,?,?,?, ?,0)`)
       .run(id, agentId, "group-" + sha256(key), path, group.summary, before, after, file.hash, sha256(after), now, now)
-    if (evals && typeof evals.onProposed === "function") { try { evals.onProposed(id) } catch {} }
+    if (enabled() && evals && typeof evals.onProposed === "function") { try { evals.onProposed(id) } catch {} }
     publish()
     return { ok: true }
   }
@@ -456,7 +456,7 @@ export function createBackend({ store, cfg, reviewer = null, limits = {}, clock 
     approve,
     reject,
     revert,
-    evaluations: () => evals ? evals.list() : { evaluations: [] },
+    evaluations: () => { if (!evals) throw new HttpError(503, "unavailable"); return evals.list() },
     requestEvaluation: reviewId => {
       if (!evals) throw new HttpError(503, "unavailable")
       return evals.ensurePlan(reviewId, { retry: true })

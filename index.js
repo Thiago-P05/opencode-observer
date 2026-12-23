@@ -5,7 +5,7 @@ import { createHash, randomUUID } from "node:crypto"
 import { root } from "./paths.js"
 
 function isObserver(agent) {
-  return typeof agent === "string" && ["observer", "bot-observer"].includes(agent.trim().toLowerCase())
+  return typeof agent === "string" && (["observer", "bot-observer"].includes(agent.trim().toLowerCase()) || /^eval-/.test(agent.trim().toLowerCase()))
 }
 
 // A correction is the moment a bot's memory is most likely wrong, so the Observer

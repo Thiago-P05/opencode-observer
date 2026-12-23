@@ -328,17 +328,17 @@ Cuando nace una propuesta `proposed` (revisión de sesión o diagnóstico), el b
 - `POST /v1/eval/plan {reviewId}` → crea o reintenta el plan de una propuesta existente.
 - `GET /v1/evaluations` → planes, casos, tiradas y métricas; exige token de gestión.
 
-Cada plan tiene **3 casos `target`** (el problema diagnosticado) y **1 o 2 casos `regression`** (tareas distintas para detectar efectos secundarios). Cada caso guarda: `kind`, `prompt` (mensaje del usuario), `tools` (subconjunto de `read`, `grep`, `glob`, `list`), `successCondition`, `verification` (`deterministic` o `judge`) y `check` cuando es determinista (`output_contains`, `output_not_contains` o `output_matches_regex`). Observer no puede usar shell ni herramientas externas en estas pruebas.
+Cada plan tiene **3 casos `target`** (el problema diagnosticado) y **1 o 2 casos `regression`** (tareas distintas para detectar efectos secundarios). Cada caso guarda: `kind`, `prompt` (mensaje del usuario), `tools` (subconjunto de `read`, `grep`, `glob`), `successCondition`, `verification` (`deterministic` o `judge`) y `check` cuando es determinista (`output_contains` o `output_not_contains`). Observer no puede usar shell ni herramientas externas en estas pruebas.
 
 Al aprobar, el runner ejecuta cada caso **3 tiradas independientes** para `baseline` (copia del bot sin cambios) y 3 para `candidate` (copia con `review.after` aplicado). El aislamiento usa `~/projects/bots/Evals/<planId>/`:
 
 1. Copia el workspace del bot a `baseline/bot` y `candidate/bot` (excluye archivos `.env*`).
 2. Reescribe en las copias las rutas del `opencode.json` y elimina su bloque `mcp` para no usar GitHub ni servicios externos reales.
-3. Crea un agente temporal `bot-eval-<planId>-b|c` en `~/.config/opencode/agents/` con la memoria apuntando a la copia y lo borra al terminar.
-4. Abre sesiones contra las copias con permisos de sólo lectura sobre la copia: `edit`, `shell` y `external_directory` fuera de la copia quedan denegados.
+3. Crea un agente temporal `eval-<planId>-b|c` en `~/.config/opencode/agents/` con la memoria apuntando a la copia y lo borra al terminar; el barrido de arranque sólo reconoce el patrón exacto `eval-e<dígitos>-<hex>-b|c.md`.
+4. Abre sesiones contra las copias con `*` denegado por defecto y sólo permitidas las acciones de herramientas declaradas en el caso (`read`, `grep`, `glob`) sobre el directorio de la copia; shell, ediciones, MCP, web y subagentes quedan denegados.
 5. Escribe los resultados en SQLite y borra `Evals/<planId>/` y los perfiles temporales siempre, incluso ante error. Al arrancar limpia restos de evaluaciones interrumpidas.
 
-Métricas por versión y tipo (`target`/`regression`): `pass1` (tiradas exitosas / total), `pass3` (casos donde las 3 tiradas salieron bien) y `delta`. Un juez con herramientas denegadas evalúa los casos `judge`. La aprobación del cambio para producción sigue siendo una decisión humana separada: la evaluación no aplica el cambio.
+Métricas por versión y tipo (`target`/`regression`): `pass1` (tiradas exitosas / total), `pass3` (casos donde las 3 tiradas salieron bien) y `delta`. Si una tirada o el juez fallan por infraestructura, el plan queda `failed` con `error` en lugar de contar ese error como fallo del bot. Un juez con herramientas denegadas evalúa los casos `judge`. La aprobación del cambio para producción sigue siendo una decisión humana separada: la evaluación no aplica el cambio.
 
 La respuesta de `GET /v1/evaluations` tiene esta forma (sin credenciales):
 

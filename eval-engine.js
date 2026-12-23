@@ -1,7 +1,5 @@
-import {
-  cpSync, existsSync, lstatSync, mkdirSync, readdirSync,
-  readFileSync, rmSync, writeFileSync,
-} from "node:fs"
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { cp, rm } from "node:fs/promises"
 import { homedir } from "node:os"
 import { basename, dirname, join, relative, sep } from "node:path"
 import { LIMITS } from "./config.js"
@@ -18,7 +16,7 @@ import {
 
 const RESULT = /<observer-result>\s*([\s\S]*?)\s*<\/observer-result>/gi
 const EVAL_PLAN_ID = /^e[0-9]+-[0-9a-f]{6}$/
-const EVAL_AGENT_FILE = /^eval-[a-z0-9-]+\.md$/
+const EVAL_AGENT_FILE = /^eval-e[0-9]+-[0-9a-f]{6}-[bc]\.md$/
 
 function parseResult(text) {
   if (typeof text !== "string") throw Error("invalid_agent_result")
@@ -43,20 +41,20 @@ function safeCode(error) {
 }
 
 function isEnvFile(name) {
-  return /^\.env(?:\.|$)/i.test(name)
+  return /^(?:\.env(?:\.|$)|\.envrc|\.npmrc|.*\.env|\.pem$|\.key$|id_(?:rsa|ed25519|ecdsa)(?:\.pub)?$|credentials(?:\.|$)|.*\.p12$)/i.test(name)
 }
 
-function copyWorkspace(source, dest) {
+async function copyWorkspace(source, dest) {
   const stat = lstatSync(source)
   if (stat.isSymbolicLink() || !stat.isDirectory()) throw Error("agent_unavailable")
   mkdirSync(dirname(dest), { recursive: true, mode: 0o700 })
-  cpSync(source, dest, {
+  await cp(source, dest, {
     recursive: true,
     verbatimSymlinks: true,
     preserveTimestamps: true,
     errorOnExist: false,
     force: true,
-    filter: src => !isEnvFile(basename(src)),
+    filter: async src => !isEnvFile(basename(src)),
   })
 }
 
@@ -96,14 +94,16 @@ function createTempProfile({ agentsDir, home, agent, dest, planId, version }) {
   return { agent: evalAgent, path: target }
 }
 
-function evalPermissions(evalDir) {
-  return [
-    { action: "edit", resource: "*", effect: "deny" },
-    { action: "shell", resource: "*", effect: "deny" },
-    { action: "external_directory", resource: "*", effect: "deny" },
+function evalPermissions(evalDir, tools = []) {
+  const rules = [
+    { action: "*", resource: "*", effect: "deny" },
     { action: "external_directory", resource: evalDir + "/*", effect: "allow" },
-    { action: "read", resource: evalDir + "/*", effect: "allow" },
   ]
+  for (const tool of Array.isArray(tools) ? tools : []) {
+    if (!["read", "grep", "glob"].includes(tool)) continue
+    rules.push({ action: tool, resource: "*", effect: "allow" })
+  }
+  return rules
 }
 
 function writeCandidateFile(candidateDir, relPath, content) {
@@ -122,9 +122,12 @@ function writeCandidateFile(candidateDir, relPath, content) {
 }
 
 function planPrompt(review, botDir) {
+  const before = typeof review.before === "string" ? review.before : ""
+  const after = typeof review.after === "string" ? review.after : ""
+  const change = after.startsWith(before) ? after.slice(before.length) : after
   const proposal = {
     agentId: review.agent, path: review.path, summary: clip(review.summary || "", 1200),
-    before: clip(review.before || "", 3000), after: clip(review.after || "", 3000),
+    beforeTail: clip(before.slice(-1500), 1500), change: clip(change, 6000),
   }
   return [
     "Sos el agente Observer. Generá un plan de evaluación para una propuesta de cambio ya diagnosticada.",
@@ -135,8 +138,8 @@ function planPrompt(review, botDir) {
     "REGLAS DEL PLAN:",
     "- Generá exactamente 3 casos kind=\"target\" (situaciones representativas del problema diagnosticado) y 1 o 2 casos kind=\"regression\" (tareas relacionadas con el bot pero distintas del fallo, para detectar efectos secundarios).",
     "- Cada caso evalúa la respuesta final del bot en una sesión nueva; no se editan archivos, no hay shell, no se usan GitHub real ni servicios externos.",
-    "- tools: subconjunto de [\"read\",\"grep\",\"glob\",\"list\"] o []; son las únicas herramientas disponibles para todos los casos de la prueba.",
-    "- verification: \"deterministic\" con check {\"type\":\"output_contains\",\"value\":\"...\"} o {\"type\":\"output_not_contains\",\"value\":\"...\"} o {\"type\":\"output_matches_regex\",\"pattern\":\"...\"}; o \"judge\" para condiciones abiertas (en ese caso successCondition es la rúbrica y no hace falta check).",
+    "- tools: subconjunto de [\"read\",\"grep\",\"glob\"] o []; son las únicas herramientas disponibles para cada caso de la prueba.",
+    "- verification: \"deterministic\" con check {\"type\":\"output_contains\",\"value\":\"...\"} o {\"type\":\"output_not_contains\",\"value\":\"...\"}; o \"judge\" para condiciones abiertas (en ese caso successCondition es la rúbrica y no hace falta check).",
     "- Cada caso tiene: kind, prompt (mensaje del usuario), tools, successCondition, verification y check (sólo si deterministic).",
     "- No incluyas secretos, credenciales, tokens ni prompts que pidan dañar sistemas o salir del entorno.",
     "Terminá tu respuesta con este bloque exacto y nada más dentro de él:",
@@ -289,13 +292,14 @@ export function createEvalEngine(options = {}) {
       const sourceConfigDir = join(home, ".config", "opencode", "bots", review.agent)
       for (const version of ["baseline", "candidate"]) {
         const dir = join(planDir, version, "bot")
-        copyWorkspace(sourceBotDir, dir)
+        await copyWorkspace(sourceBotDir, dir)
         rewriteConfig(dir, sourceBotDir, sourceConfigDir)
         if (version === "candidate") writeCandidateFile(dir, review.path, review.after)
         const profile = createTempProfile({ agentsDir, home, agent: review.agent, dest: dir, planId: plan.id, version })
         profiles.push(profile.path)
         variants[version] = { dir, agent: profile.agent }
       }
+      let hadError = false
       for (const item of cases) {
         for (const version of ["baseline", "candidate"]) {
           for (let trial = 1; trial <= TRIALS; trial++) {
@@ -308,7 +312,7 @@ export function createEvalEngine(options = {}) {
                 agent: variant.agent, prompt: item.prompt,
                 title: "Eval " + clip(plan.id + " " + version + " " + trial, 120),
                 directory: variant.dir, timeoutMs: runTimeoutMs, job: "eval_trial",
-                permissions: evalPermissions(variant.dir),
+                permissions: evalPermissions(variant.dir, item.tools),
               })
               output = typeof answer?.text === "string" ? answer.text : ""
               if (item.verification === "deterministic") {
@@ -324,15 +328,17 @@ export function createEvalEngine(options = {}) {
               error = safeCode(err) || "eval_run_failed"
               reason = error
             }
+            if (error) hadError = true
             finishRun(db, runId, { passed, reason, output: safeOutput(output), durationMs: clock() - started, error, now: clock() })
             db.prepare("UPDATE eval_plans SET updated_at=? WHERE id=?").run(clock(), plan.id)
           }
         }
       }
+      if (hadError) throw Error("eval_run_failed")
       completePlan(db, plan.id, clock())
     } finally {
       for (const file of profiles) { try { rmSync(file, { force: true }) } catch {} }
-      try { rmSync(planDir, { recursive: true, force: true }) } catch {}
+      try { await rm(planDir, { recursive: true, force: true }) } catch {}
     }
   }
 
@@ -357,6 +363,7 @@ export function createEvalEngine(options = {}) {
       try {
         if (mode === "run" && error?.message === "conflict") db.prepare("UPDATE eval_plans SET status='failed', error='conflict', updated_at=? WHERE id=?").run(clock(), plan.id)
         else if (mode === "run" && error?.message === "not_evaluable") failPlan(db, plan.id, "not_evaluable", clock())
+        else if (mode === "run" && error?.message === "eval_run_failed") failPlan(db, plan.id, "eval_run_failed", clock())
         else failPlan(db, plan.id, mode === "run" ? "eval_run_failed" : "eval_plan_failed", clock())
       } catch {}
     } finally {

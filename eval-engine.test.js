@@ -17,12 +17,13 @@ function fixture(t, runAgentOverride) {
   const sourceBot = join(botsRoot, "bot-demo")
   mkdirSync(join(sourceBot, ".agents", "skills", "demo"), { recursive: true })
   writeFileSync(join(sourceBot, "AGENTS.md"), "# Demo\n- Atender consultas de PRs.\n")
-  const originalMemory = "# Memoria\n- nota: hola\n"
+  const originalMemory = "# Memoria\n" + "- nota de contexto larga para no truncar el cambio propuesto\n".repeat(90) + "- nota: hola\n"
   writeFileSync(join(sourceBot, "MEMORY.md"), originalMemory)
   writeFileSync(join(sourceBot, "archive.md"), "# Archivo\n")
   writeFileSync(join(sourceBot, "opencode.json"), JSON.stringify({ mcp: { servers: { github: { type: "local", command: ["/bin/false"] } } }, permissions: [{ action: "edit", resource: sourceBot + "/*", effect: "allow" }] }, null, 2))
   writeFileSync(join(sourceBot, ".agents", "skills", "demo", "SKILL.md"), "skill demo")
   writeFileSync(join(sourceBot, ".env"), "SECRET=do-not-copy\n")
+  writeFileSync(join(sourceBot, "prod.env"), "SECRET=do-not-copy-either\n")
   const configBot = join(home, ".config", "opencode", "bots", "bot-demo")
   mkdirSync(configBot, { recursive: true })
   writeFileSync(join(configBot, "MEMORY.md"), originalMemory)
@@ -58,7 +59,7 @@ function fixture(t, runAgentOverride) {
     if (req.job === "eval_trial") {
       const candidate = req.agent.endsWith("-c")
       const config = existsSync(join(req.directory, "opencode.json")) ? JSON.parse(readFileSync(join(req.directory, "opencode.json"), "utf8")) : null
-      configs.push({ req, config, memory: readFileSync(join(req.directory, "MEMORY.md"), "utf8"), envExists: existsSync(join(req.directory, ".env")), profile: readFileSync(join(agentsDir, req.agent + ".md"), "utf8") })
+      configs.push({ req, config, memory: readFileSync(join(req.directory, "MEMORY.md"), "utf8"), envExists: existsSync(join(req.directory, ".env")) || existsSync(join(req.directory, "prod.env")), profile: readFileSync(join(agentsDir, req.agent + ".md"), "utf8") })
       const regression = req.prompt.includes("pull request")
       if (regression) return { text: "respuesta correcta sobre pull request" }
       return { text: candidate ? `Mirá ${URL82}` : "No tengo enlace" }
@@ -88,6 +89,7 @@ test("eval engine: Observer generates cases, plan waits for approval, then runs 
   a.equal(p.cases.filter(c => c.kind === "regression").length, 1)
   a.equal(f.calls.filter(c => c.job === "eval_plan").length, 1)
   a.match(f.calls.find(c => c.job === "eval_plan").prompt, /REGLAS DEL PLAN/)
+  a.match(f.calls.find(c => c.job === "eval_plan").prompt, /Al mencionar una PR/)
   a.equal(f.calls.find(c => c.job === "eval_plan").directory, f.observerWorkspace)
   // Approval is required; running now does nothing.
   await f.engine.tick()
@@ -116,8 +118,11 @@ test("eval engine: Observer generates cases, plan waits for approval, then runs 
     a.match(c.req.agent, /^eval-/)
     a.equal(c.profile.includes(f.sourceBot), false)
     a.equal(c.profile.includes(c.req.directory), true)
-    a.equal(c.req.permissions.some(rule => rule.action === "shell" && rule.effect === "deny"), true)
-    a.equal(c.req.permissions.some(rule => rule.action === "edit" && rule.effect === "deny"), true)
+    a.equal(c.req.permissions.some(rule => rule.action === "*" && rule.resource === "*" && rule.effect === "deny"), true)
+    for (const rule of c.req.permissions.filter(x => x.effect === "allow")) {
+      a.equal(["external_directory", "read", "grep", "glob"].includes(rule.action), true, rule.action)
+    }
+    a.equal(c.req.permissions.some(rule => rule.action === "edit" || rule.action === "shell" || rule.action === "webfetch" || rule.action === "websearch"), false)
     a.equal(c.memory.includes("Al mencionar una PR"), c.req.agent.endsWith("-c"))
   }
   // originals are untouched and all temporary copies/profiles are removed

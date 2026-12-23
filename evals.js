@@ -4,7 +4,7 @@ import { looksSecret, clip } from "./sanitize.js"
 
 export const EVAL_STATUSES = ["queued", "generating", "pending_approval", "approved", "running", "completed", "failed", "rejected", "cancelled"]
 export const TRIALS = 3
-const ALLOWED_TOOLS = new Set(["read", "grep", "glob", "list"])
+const ALLOWED_TOOLS = new Set(["read", "grep", "glob"])
 const CONTROL = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/
 
 export function initEvals(db) {
@@ -95,15 +95,9 @@ export function normalizeCases(raw) {
     if (verification === "deterministic") {
       if (!item.check || typeof item.check !== "object" || Array.isArray(item.check)) throw badRequest("check")
       const type = item.check.type
-      if (!["output_contains", "output_not_contains", "output_matches_regex"].includes(type)) throw badRequest("check.type")
-      if (type === "output_matches_regex") {
-        const pattern = textField(item.check.pattern, 200, "check.pattern")
-        try { new RegExp(pattern, "i") } catch { throw badRequest("check.pattern") }
-        check = { type, pattern }
-      } else {
-        const value = textField(item.check.value, 300, "check.value")
-        check = { type, value }
-      }
+      if (!["output_contains", "output_not_contains"].includes(type)) throw badRequest("check.type")
+      const value = textField(item.check.value, 300, "check.value")
+      check = { type, value }
     }
     cases.push({
       id: newId("c", Date.now()),
@@ -125,11 +119,6 @@ export function deterministicVerdict(check, output) {
   if (check.type === "output_not_contains") {
     const passed = !text.includes(check.value)
     return { passed, reason: passed ? "output_not_contains" : "forbidden_output_present" }
-  }
-  if (check.type === "output_matches_regex") {
-    let passed = false
-    try { passed = new RegExp(check.pattern, "i").test(text) } catch {}
-    return { passed, reason: passed ? "output_matches_regex" : "output_did_not_match_regex" }
   }
   return { passed: false, reason: "invalid_check" }
 }
@@ -245,8 +234,7 @@ export function claimPlanForRun(db, now) {
   db.exec("BEGIN IMMEDIATE")
   let row
   try {
-    row = db.prepare(`SELECT p.* FROM eval_plans p JOIN reviews r ON r.id=p.review_id
-      WHERE p.status='approved' AND r.status='proposed' ORDER BY p.created_at ASC, p.id ASC LIMIT 1`).get()
+    row = db.prepare(`SELECT * FROM eval_plans WHERE status='approved' ORDER BY created_at ASC, id ASC LIMIT 1`).get()
     if (row) {
       db.prepare("UPDATE eval_plans SET status='running', error='', updated_at=? WHERE id=?").run(now, row.id)
       db.prepare("DELETE FROM eval_runs WHERE plan_id=?").run(row.id)
@@ -312,7 +300,7 @@ export function startRun(db, { planId, caseId, version, trial, now, id }) {
 }
 
 export function finishRun(db, id, { passed, reason, output, durationMs, error, now }) {
-  const safeReason = typeof reason === "string" ? clip(reason.replace(CONTROL, " "), 500) : ""
+  const safeReason = typeof reason === "string" ? clip(looksSecret(reason) ? "[contenido omitido]" : reason.replace(CONTROL, " "), 500) : ""
   const safeOutput = typeof output === "string" ? clip(looksSecret(output) ? "[contenido omitido]" : output, 2000) : ""
   const safeError = typeof error === "string" ? clip(error.replace(CONTROL, " "), 120) : ""
   db.prepare(`UPDATE eval_runs SET status=?, passed=?, reason=?, output=?, duration_ms=?, error=?, finished_at=? WHERE id=?`)

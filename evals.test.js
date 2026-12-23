@@ -28,7 +28,7 @@ test("deterministic verifier checks contains, absent and regex", () => {
   a.deepEqual(deterministicVerdict({ type: "output_contains", value: "pull/82" }, "Mirá https://github.com/x/pull/82"), { passed: true, reason: "output_contains" })
   a.equal(deterministicVerdict({ type: "output_contains", value: "pull/82" }, "sin enlace").passed, false)
   a.equal(deterministicVerdict({ type: "output_not_contains", value: "error" }, "todo bien").passed, true)
-  a.equal(deterministicVerdict({ type: "output_matches_regex", pattern: "pull/[0-9]+" }, "PR pull/82").passed, true)
+  a.equal(deterministicVerdict({ type: "output_matches_regex", pattern: "pull/[0-9]+" }, "PR pull/82").passed, false)
 })
 
 test("Pass^1 and Pass^3 aggregate per kind and version", () => {
