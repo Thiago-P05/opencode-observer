@@ -31,6 +31,19 @@ test("deterministic verifier checks contains, absent and regex", () => {
   a.equal(deterministicVerdict({ type: "output_matches_regex", pattern: "pull/[0-9]+" }, "PR pull/82").passed, false)
 })
 
+test("errored runs are excluded from eval metrics", () => {
+  const cases = [{ id: "t1", kind: "target" }, { id: "t2", kind: "target" }, { id: "t3", kind: "target" }, { id: "r1", kind: "regression" }]
+  const runs = []
+  for (const id of ["t1", "t2", "t3"]) for (const version of ["baseline", "candidate"]) for (let trial = 1; trial <= 3; trial++) runs.push({ case_id: id, version, trial, passed: 1, error: "" })
+  runs[0] = { ...runs[0], passed: 0, error: "review_timeout" }
+  runs.push({ case_id: "r1", version: "baseline", trial: 1, passed: 0, error: "invalid_agent_result" })
+  const m = aggregateMetrics(cases, runs)
+  a.equal(m.baseline.target.trials, 8)
+  a.equal(m.baseline.target.pass1, 100)
+  a.equal(m.baseline.regression.trials, 0)
+  a.equal(m.baseline.regression.pass1, null)
+})
+
 test("Pass^1 and Pass^3 aggregate per kind and version", () => {
   const cases = [
     { id: "t1", kind: "target" }, { id: "t2", kind: "target" }, { id: "t3", kind: "target" }, { id: "r1", kind: "regression" },
