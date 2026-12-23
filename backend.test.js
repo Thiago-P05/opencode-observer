@@ -367,17 +367,17 @@ test("revert: a creation cannot erase MEMORY.md", t => {
   assert.equal(ws.memory(), "# nueva\n")
 })
 
-test("triggers: baseline, every ten messages, corrections and daily once", async t => {
+test("triggers: baseline, every thirty messages, corrections and no daily pass", async t => {
   const ws = workspace(t)
   addSession(ws.sourceDb, "ses_carlos", "bot-carlos")
 
-  for (let index = 0; index < 10; index++) {
+  for (let index = 0; index < 30; index++) {
     await capture(ws.stateRoot, { sessionID: "ses_carlos", messageID: "msg_" + index }, "prompt")
   }
   await ws.backend.tick()
   assert.equal(ws.backend.overview().reviews.length, 0, "the first tick only sets a baseline")
 
-  for (let index = 0; index < 10; index++) {
+  for (let index = 0; index < 30; index++) {
     await capture(ws.stateRoot, { sessionID: "ses_carlos", messageID: "next_" + index }, "prompt")
   }
   await ws.backend.tick()
@@ -393,16 +393,15 @@ test("triggers: baseline, every ten messages, corrections and daily once", async
   await wsCorrection.backend.tick()
   assert.equal(wsCorrection.backend.overview().reviews[0].trigger, "correction")
 
-  const daily = workspace(t)
-  addSession(daily.sourceDb, "ses_carlos", "bot-carlos")
+  const noDaily = workspace(t)
+  addSession(noDaily.sourceDb, "ses_carlos", "bot-carlos")
   const morning = new Date()
   morning.setHours(4, 0, 0, 0)
-  daily.setTime(morning.getTime())
-  eventFile(daily.stateRoot, { sessionID: "ses_carlos", kind: "prompt", time: morning.getTime() - 3_600_000, correction: false })
-  await daily.backend.tick()
-  assert.equal(daily.backend.overview().reviews[0].trigger, "daily")
-  await daily.backend.tick()
-  assert.equal(daily.backend.overview().reviews.length, 1, "the daily pass runs once per day")
+  noDaily.setTime(morning.getTime())
+  eventFile(noDaily.stateRoot, { sessionID: "ses_carlos", kind: "prompt", time: morning.getTime() - 3_600_000, correction: false })
+  await noDaily.backend.tick()
+  await noDaily.backend.tick()
+  assert.equal(noDaily.backend.overview().reviews.length, 0, "there is no daily review pass")
 })
 
 test("queue: one active review per session and a hard ceiling", async t => {
@@ -1217,4 +1216,20 @@ test("approval keeps Unix permissions even under a private umask", { skip: proce
   try { ws.backend.approve(ws.backend.overview().reviews[0].id) }
   finally { process.umask(mask) }
   assert.equal(statSync(path).mode & 0o777, 0o640)
+})
+
+test("agent mode is accepted for weekly audits and overview reports it", async t => {
+  let calls = 0
+  const reviewer = {
+    ...fakeReviewer(),
+    mode: "agent",
+    async audit() { calls++; return { summary: "Sin incumplimientos.", findings: [], conversations: 1, turns: 2 } }
+  }
+  const ws = workspace(t, { reviewer })
+  ws.backend.scan()
+  assert.equal(ws.backend.overview().automation.mode, "agent")
+  assert.deepEqual(ws.backend.requestWeekly(), { ok: true, queued: 1 })
+  const result = await ws.backend.tick()
+  assert.equal(result.audited.status, "clear")
+  assert.equal(calls, 1)
 })

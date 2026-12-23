@@ -45,29 +45,5 @@ export function automate({ db, store, now, limits, events = [] }) {
     }
   }
 
-  queued += daily({ db, activity, now, limits })
   return queued
-}
-
-// One daily pass per local day, after the configured hour, only for agents with
-// activity in the last 24 hours. meta persists the day so a restart cannot repeat it.
-function daily({ db, activity, now, limits }) {
-  const day = localDay(now)
-  if (catalog.metaGet(db, "daily") === day) return 0
-  if (new Date(now).getHours() < limits.dailyHour) return 0
-  catalog.metaSet(db, "daily", day)
-  const cutoff = now - 86_400_000
-  const handled = new Set()
-  let queued = 0
-  for (const row of activity) {
-    if (!isObservedBot(row.agent) || handled.has(row.agent) || row.updatedAt < cutoff) continue
-    handled.add(row.agent)
-    if (enqueue(db, { agent: row.agent, session: row.id, trigger: "daily", now, limits })) queued++
-  }
-  return queued
-}
-
-export function localDay(now) {
-  const date = new Date(now)
-  return date.getFullYear() + "-" + String(date.getMonth() + 1).padStart(2, "0") + "-" + String(date.getDate()).padStart(2, "0")
 }

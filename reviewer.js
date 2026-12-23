@@ -24,7 +24,7 @@ export function parseModel(value) {
 
 // Only the final public text and successful tool names. Never fetch tool
 // inputs, output, native payloads or reasoning into the reviewer.
-function inspect(path, bots, sessionId) {
+export function inspectSession(path, bots, sessionId) {
   const db = new DatabaseSync(path, { readOnly: true })
   try {
     db.exec("BEGIN")
@@ -53,14 +53,20 @@ function inspect(path, bots, sessionId) {
         else if (p.value && turns[i].tools.length < 60) turns[i].tools.push(p.value)
       }
     }
-    return { agentId: s.agent, idle: last?.type === "idle", turns }
+    let project = "", title = ""
+    try {
+      const meta = db.prepare("SELECT s.title AS title, p.name AS project FROM session_v2 s LEFT JOIN project p ON p.id=s.project_id WHERE s.id=?").get(sessionId)
+      if (typeof meta?.title === "string") title = meta.title.slice(0, 160)
+      if (typeof meta?.project === "string") project = meta.project.slice(0, 120)
+    } catch {}
+    return { agentId: s.agent, idle: last?.type === "idle", turns, ...(project ? { project } : {}), ...(title ? { title } : {}) }
   } finally { db.close() }
 }
 
 // Reads every root bot session that was active in the weekly window. Only the
 // public user text, last public assistant text and completed tool names leave
 // this function; reasoning, tool inputs and tool outputs are never read.
-function inspectWeek(path, bots, agentId, since, until, limits) {
+export function inspectWeek(path, bots, agentId, since, until, limits) {
   if (!isObservedAgent(agentId) || !Number.isFinite(since) || !Number.isFinite(until) || since >= until) return []
   const db = new DatabaseSync(path, { readOnly: true })
   try {
@@ -111,7 +117,7 @@ function inspectWeek(path, bots, agentId, since, until, limits) {
   } finally { db.close() }
 }
 
-function readRules(bots, agentId, limits) {
+export function readRules(bots, agentId, limits) {
   const files = scanBotFiles(join(bots, agentId), limits)
   if (!files) return { agents: "", memory: "" }
   const find = path => files.find(file => file.path === path && typeof file.text === "string")
@@ -199,7 +205,7 @@ export function createReviewer(options = {}) {
   return {
     enabled: true,
     mode: infer ? "model" : "local",
-    inspect: sessionId => inspect(source, bots, sessionId),
+    inspect: sessionId => inspectSession(source, bots, sessionId),
     async review({ turns, memory = "" }) {
       const candidates = turns.filter(t => directive.test(t.text) && !sensitive.test(t.text))
       const pr = candidates.findLast(t => prs.test(t.text) && links.test(t.text + " " + t.reply)

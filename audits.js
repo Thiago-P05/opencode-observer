@@ -95,7 +95,7 @@ export function queueWeekly({ db, agents, now, limits, periodMs = WEEK }) {
 // Runs one queued weekly audit. It never edits agent files: the result is a
 // finding report that a human can read and act on.
 export async function auditOnce({ db, reviewer, findBot, limits, clock }) {
-  if (!reviewer || reviewer.enabled !== true || reviewer.mode !== "model" || typeof reviewer.audit !== "function") {
+  if (!reviewer || reviewer.enabled !== true || !["model", "agent"].includes(reviewer.mode) || typeof reviewer.audit !== "function") {
     return { status: "disabled" }
   }
   const claimed = claimAudit(db, clock())

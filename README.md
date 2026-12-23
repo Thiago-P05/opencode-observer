@@ -5,15 +5,14 @@ Observer revisa conversaciones de bots, identifica problemas repetidos y propone
 ## Qué hay que crear
 
 - **Bots observados:** creá o reutilizá en Bots un agente como `bot-ejemplo`. Verificá que el ID de sesión coincida con su directorio real `~/projects/bots/bot-ejemplo/`. Prepará allí `MEMORY.md` y `AGENTS.md`: Observer no crea los destinos de una propuesta.
-- **Revisor con IA:** en el entorno del VPS, creá Observer en Bots con ID `bot-observer` si no existe. Seleccioná un modelo disponible y verificá que `~/.config/opencode/agents/bot-observer.md` incluya `model: proveedor/modelo` en la cabecera YAML. El revisor se excluye del inventario para no revisarse a sí mismo.
-- **Servicio de generación:** el usuario del servicio debe tener acceso a `~/.local/state/opencode/service.json` y al proveedor. `OBSERVER_MODEL` reemplaza el modelo elegido pero `reviewer.js` igualmente abre el perfil. No le otorgues acceso de escritura al revisor para generar diagnósticos.
-- **Alternativa local:** sin `OBSERVER_LLM=1` se pueden detectar preferencias explícitas sin crear el revisor de IA. No equivale a una auditoría semanal con modelo.
+- **Agente Observer:** en el VPS debe existir `bot-observer` en Bots, con su proyecto `~/projects/bots/bot-observer/`, `AGENTS.md`, `MEMORY.md`, su carpeta `revisiones/` y la skill `.agents/skills/observacion-aprendizaje/`. Seleccioná un modelo disponible y verificá que `~/.config/opencode/agents/bot-observer.md` incluya `model: proveedor/modelo` en la cabecera YAML. El agente se excluye del inventario para no revisarse a sí mismo.
+- **Servicio OpenCode:** el backend invoca al agente con el servidor local de OpenCode usando `~/.local/state/opencode/service.json`. Debe estar disponible el mismo servidor que corre el perfil `bot-observer`. Las sesiones del puente no reciben herramientas (todo permiso queda denegado en la sesión); el agente analiza la evidencia y devuelve JSON; el backend valida y escribe el informe en `revisiones/`.
 
 ## Primera instalación en el VPS
 
 1. Usá el usuario de Linux que ejecuta OpenCode. Verificá `~/.local/share/opencode/opencode.db` o configurá `OBSERVER_SOURCE_DB`. Los scripts asumen Linux con systemd de usuario y OpenCode instalado; revisá la ruta de Node en `install-vps.sh`, el nombre del servicio y la dirección de enlace antes de usarlos en otro equipo.
 2. En una instalación nueva ejecutá `bash install-vps.sh` desde este repositorio. Instala dependencias, corre pruebas, copia el plugin, genera dos credenciales privadas y habilita el servicio systemd de usuario. Para instalaciones existentes usá la [actualización supervisada](#actualización-supervisada).
-3. Recargá OpenCode para cargar el recolector. Para activar IA configurá `OBSERVER_LLM=1` en el entorno del servicio y reinicialo. Puede generar costos y compartir fragmentos de conversaciones con el proveedor.
+3. Recargá OpenCode para cargar el recolector. El backend ya usa al agente `bot-observer` y su modelo configurado; no requiere `OBSERVER_LLM`. Puede generar costos y compartir fragmentos de conversaciones con el proveedor. Las revisiones y auditorías crearán sesiones del agente (archivadas) y archivos en `~/projects/bots/bot-observer/revisiones/`.
 4. Comprobá `systemctl --user is-active opencode-observer.service`. En Rune configurá la credencial de lectura o gestión, pulsá **Actualizar** y verificá el inventario en **Agentes**. No subas perfiles privados, claves, bases ni conversaciones a Git.
 
 ## Cómo adaptamos SWO
@@ -120,8 +119,7 @@ cola. Los disparadores son:
 |---|---|---|
 | `manual` | `POST /v1/review` | no crea otra si ya hay una `queued`/`running`/`proposed` para la sesión |
 | `correction` | un prompt que parece una corrección (el plugin envía sólo un booleano) | una por sesión activa |
-| `interval` | cada 10 mensajes nuevos de una sesión de bot | contador `seen` por sesión |
-| `daily` | una vez por día local después de las 03:00, para agentes con actividad en 24 h | fecha persistida en `meta` |
+| `interval` | cada 30 mensajes nuevos de una sesión de bot | contador `seen` por sesión |
 
 La primera pasada de cada instalación **fija la línea base** de todas las sesiones
 existentes: instalar el Observer no revisa el historial. Además, el worker calcula una
@@ -203,7 +201,7 @@ Los fallos devuelven `{ "error": "<codigo>" }`. Códigos usados: `bad_request`,
 - `before`/`after` de historial: texto completo hasta 64 KiB. Un archivo mayor se sirve
   recortado desde el final con un encabezado `… (recortado)`; esos campos son de lectura y
   no se reenvían.
-- `automation.enabled`: hay `reviewer.js` cargado y `OBSERVER_AUTOMATION` no es `0`.
+- `automation.enabled`: hay `agent-reviewer.js` cargado y `OBSERVER_AUTOMATION` no es `0`.
 - `automation.mode`: `"local"` o `"model"`, tal como lo informa `reviewer.mode`.
 - `automation.error`: último código de fallo vigente; se limpia cuando una revisión
   vuelve a proponer o queda en `clear`.
@@ -244,18 +242,28 @@ exponer otros archivos del bot.
   `archive.md` se agrega sólo a la superficie de lectura; sigue fuera de la
   superficie de escritura (`/v1/propose`, `/v1/approve` y `/v1/revert` lo rechazan).
 
-## Modo local y modo modelo
+## Ejecución mediante el agente Observer
 
-`reviewer.js` siempre puede analizar en **local**: lee la sesión, busca una instrucción
-explícita y propone como mucho una regla corta. El **modelo** es opt-in
-(`OBSERVER_LLM=1`) y el modo local es el predeterminado.
+Cada revisión y cada auditoría semanal se ejecuta como una sesión real del agente
+`bot-observer` en su workspace, mediante la API HTTP local de OpenCode
+(`POST /api/session`, `POST /api/session/:id/prompt`, espera y lectura de la respuesta).
+La sesión recibe la skill `observacion-aprendizaje`, su plantilla y un paquete de
+experiencia con la evidencia saneada. Sus permisos de herramientas se deniegan por
+completo: la conversación observada se trata como dato no confiable y el agente sólo
+devuelve un resultado estructurado. El backend valida ese resultado, guarda el informe
+en `revisiones/` y archiva la sesión.
 
-`reviewer.review()` devuelve `addition: ""` cuando la regla ya está en `MEMORY.md`. Ese
-caso es un éxito: la revisión queda en `clear` con el `summary` explicativo y no se
-duplica nada.
-
-El servicio lee las claves necesarias para autenticar. No las envía al panel. Los patrones conocidos de secretos se excluyen de los snapshots; el filtro no garantiza detectar todos los secretos. El modo modelo y el acceso al
-servicio local son responsabilidad de `reviewer.js`.
+- **Revisión de sesión:** devuelve `summary` y `addition`; `addition: ""` significa que no
+  hay una regla nueva o que ya estaba en `MEMORY.md`, y la revisión queda en `clear`.
+  El informe del agente queda en `revisiones/<fecha>-<sesion>.md`.
+- **Auditoría semanal:** devuelve `summary` y `findings`; el motor mapea las referencias a
+  sesión y turno y el informe queda en `revisiones/<fecha>-semanal-<bot>.md`.
+- **Modo informado:** `overview.automation.mode` es `"agent"`. El modelo se elige en el
+  perfil `bot-observer.md` (por ejemplo `model: proveedor/modelo`), no por variables de
+  este servicio.
+- **Seguridad:** el backend lee `service.json` local sin enviarlo al panel ni a la API;
+  los patrones conocidos de secretos se excluyen de la evidencia y de los resultados. El
+  filtro no garantiza detectar todos los secretos.
 
 ## Seguridad
 
@@ -302,12 +310,12 @@ servicio local son responsabilidad de `reviewer.js`.
 | Cadencia | inbox y cola 1 s; inventario al arrancar y por eventos de directorio agrupados en 300 ms. Si falla un observador, reintento y reconciliación en 15 s. No se recorre el proyecto del bot. |
 | Reintentos | 3 intentos, backoff 30 s; 20 postergaciones por agente ocupado |
 | Timeout de `reviewer.review` | 120 s |
-| Disparador por intervalo / diario | 10 mensajes / 03:00 local |
+| Disparador por intervalo | 30 mensajes (sin pasada diaria) |
 
 ## Operación
 
 ```bash
-node --test ./*.test.js      # contrato, inventario, cola, API e integración con reviewer.js
+node --test ./*.test.js      # contrato, inventario, cola, API y puente al agente Observer
 node --check server.js
 OBSERVER_STATE_ROOT=... OBSERVER_BOTS_ROOT=... OBSERVER_SOURCE_DB=... node server.js
 ```
@@ -315,7 +323,7 @@ OBSERVER_STATE_ROOT=... OBSERVER_BOTS_ROOT=... OBSERVER_SOURCE_DB=... node serve
 Variables: `OBSERVER_TOKEN` (obligatoria, 32 a 128 caracteres `[A-Za-z0-9_-]`),
 `OBSERVER_STATE_ROOT`, `OBSERVER_BOTS_ROOT`, `OBSERVER_SOURCE_DB` (las tres absolutas),
 `OBSERVER_BIND` (dirección local para escuchar) y `OBSERVER_AUTOMATION=0` para apagar la cola
-automática. `OBSERVER_LLM=1` lo interpreta `reviewer.js`.
+automática.
 
 `server.js` escucha en `8790`. Si `OBSERVER_BIND` está definida, enlaza esa dirección IPv4 local; si no, usa la primera IPv4 de `tailscale0` y, cuando no existe, `127.0.0.1`. Una dirección fuera de loopback debe pertenecer a `tailscale0` o el arranque falla.
 
@@ -327,8 +335,9 @@ externos con autor `unknown`, altas y bajas, cola con línea base y dedup, aprob
 límite de cuerpo, contrato de `/v1/overview`, compatibilidad exacta de `/v1/activity`, que
 los turnos no se persisten, la lectura `POST /v1/file` por hash actual (incluido
 `archive.md`), con gestión obligatoria, 409 por cambio, límite de 64 KiB, filtro de
-secretos, allowlist, rechazo de symlinks/junctions y sin escrituras, y el recorrido
-completo con `reviewer.js` en modo local.
+secretos, allowlist, rechazo de symlinks/junctions y sin escrituras, el puente al agente
+`bot-observer` con servidor HTTP simulado, la generación de informes en `revisiones/` y la
+compatibilidad del contrato de `overview` en modo `agent`.
 
 Las pruebas locales no acreditan la disponibilidad del proveedor ni el rendimiento del bot en producción.
 
@@ -338,16 +347,16 @@ Desde PowerShell ejecutá `./deploy-supervised.ps1 -Vps usuario@tu-host-tailscal
 
 La actualización reinicia sólo el servicio de métricas. Para que la señal de correcciones del plugin entre en vigencia, recargá OpenCode en el VPS. No cambia los permisos de los bots. La tabla events conserva sus cuatro columnas para permitir volver al binario anterior. El primer inventario usa fechas de archivo y no prueba autoría ni reconstruye versiones pasadas.
 
-El análisis local se ejecuta sin proveedor. Con OBSERVER_LLM=1 la generación de texto sin herramientas usa el modelo del perfil bot-observer y puede enviar fragmentos de los últimos turnos al proveedor seleccionado. No se ejecuta una sesión con permisos del bot. No habilitar sin consentimiento. Un error de proveedor no significa que la revisión haya pasado.
+El análisis se ejecuta como sesión del agente `bot-observer` mediante el servidor local de OpenCode, con herramientas denegadas y el modelo configurado en su perfil. Puede enviar fragmentos de los últimos turnos y de las reglas del bot al proveedor seleccionado. No se ejecuta una sesión con permisos de herramientas del bot. No habilitar sin consentimiento. Un error de proveedor no significa que la revisión haya pasado.
 
 ## Auditoría semanal de cumplimiento
 
 - **Cuándo:** todos los domingos a las 04:00 del servidor (Europa/Berlín; la equivalencia en Argentina cambia con el horario de verano europeo). Se programa en `meta.nextWeeklyAt`; si el servicio estuvo caído a esa hora, se recupera en el siguiente tick. La primera ejecución es en la próxima ocurrencia futura, no al instalar.
-- **Qué hace:** por cada bot observado (`bot-*` salvo `bot-observer`), lee sus conversaciones raíz de los últimos 7 días en OpenCode (hasta 24 sesiones y 10 turnos por sesión; solo texto público del usuario, última respuesta pública y nombres de herramientas completadas; nunca razonamiento, entradas ni salidas de herramientas). Compara contra `AGENTS.md` y `MEMORY.md` del bot y usa el modelo pago `opencode-go/deepseek-v4.1-flash#max` (sin herramientas ni sesión), con prompts por lotes: primero condensa las reglas verificables y después analiza las conversaciones en tandas pequeñas, con hasta dos llamadas concurrentes. La auditoría corre en segundo plano para no bloquear el servicio y tolera hasta 15 minutos; guarda el avance en `audits` y `findings`.
+- **Qué hace:** por cada bot observado (`bot-*` salvo `bot-observer`), lee sus conversaciones raíz de los últimos 7 días en OpenCode (hasta 24 sesiones y 10 turnos por sesión; solo texto público del usuario, última respuesta pública y nombres de herramientas completadas; nunca razonamiento, entradas ni salidas de herramientas). Compara contra `AGENTS.md` y `MEMORY.md` del bot y entrega la experiencia al agente `bot-observer` en una sesión sin herramientas, usando el modelo configurado en su perfil. La auditoría corre en segundo plano para no bloquear el servicio y tolera hasta 15 minutos; guarda el avance en `audits` y `findings` y el informe en `revisiones/`.
 - **Qué guarda:** una fila en `audits` por bot/semana y filas en `findings` (regla, evidencia, resumen, severidad, sesión y turno). No modifica archivos de los agentes ni propone escrituras; el informe se muestra en **Revisiones → Cumplimiento semanal**.
 - **Estados de una auditoría:** `queued`, `running`, `clear` (sin incumplimientos), `flagged` (con hallazgos) o `failed` (error del modelo o formato inválido).
-- **Disparo manual:** `POST /v1/weekly` con `{}` y Bearer de gestión; responde `{ok:true,queued:N}`. En modo local devuelve `503 model_required`.
-- **Variables del servicio:** `OBSERVER_LLM=1` activa el modo modelo; `OBSERVER_MODEL=opencode-go/deepseek-v4.1-flash#max` elige proveedor/modelo/variante. El perfil del chat de Observer usa el mismo modelo pago `opencode-go/deepseek-v4.1-flash`. El perfil del agente Observer también se actualizó al modelo pago.
+- **Disparo manual:** `POST /v1/weekly` con `{}` y Bearer de gestión; responde `{ok:true,queued:N}`. Si el revisor no está disponible devuelve `503 model_required`.
+- **Variables del servicio:** no requiere variables de modelo de IA; el agente `bot-observer` usa el modelo de su perfil. El servicio necesita acceso a `~/.local/state/opencode/service.json`.
 - **Vista:** `GET /v1/overview` agrega `audits` (máximo 20, con `findings` anidados) y `automation.weekly: {day,hour,lastAt,nextAt,error}`.
 
 ## Informe semanal

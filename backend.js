@@ -88,7 +88,6 @@ export function createBackend({ store, cfg, reviewer = null, limits = {}, clock 
     author TEXT NOT NULL, review_id TEXT, PRIMARY KEY(agent,path))`)
   const l = { ...LIMITS, ...limits }
   let ticking = false
-  let nextDaily = 0
   let lastReviewAt = 0
   let lastAuditAt = 0
   let auditActive = false
@@ -105,7 +104,7 @@ export function createBackend({ store, cfg, reviewer = null, limits = {}, clock 
   }
 
   function mode() {
-    return reviewer && reviewer.mode === "model" ? "model" : "local"
+    return reviewer && ["model", "agent"].includes(reviewer.mode) ? reviewer.mode : "local"
   }
 
   // A bot is resolved from disk every time a write or a review happens. The id never
@@ -143,13 +142,7 @@ export function createBackend({ store, cfg, reviewer = null, limits = {}, clock 
       const now = clock()
       const events = store.collect()
       let queued = 0
-      if (enabled() && (events.length > 0 || now >= nextDaily)) {
-        queued = automate({ db, store, now, limits: l, events })
-        const due = new Date(now)
-        due.setHours(l.dailyHour,0,0,0)
-        if (+due <= now) due.setDate(due.getDate()+1)
-        nextDaily = +due
-      }
+      if (enabled() && events.length > 0) queued = automate({ db, store, now, limits: l, events })
       let reviewed = { status: "idle" }
       if (enabled() && clock() - lastReviewAt >= l.reviewIntervalMs) {
         reviewed = await reviewOnce({ db, reviewer, findBot, preferenceFor, readMemory: bot => readMemory(bot.dir, l), limits: l, clock })
@@ -166,7 +159,7 @@ export function createBackend({ store, cfg, reviewer = null, limits = {}, clock 
       }
       let audited = { status: "idle" }
       let weeklyQueued = 0
-      const canAudit = enabled() && mode() === "model" && typeof reviewer.audit === "function"
+      const canAudit = enabled() && ["model", "agent"].includes(mode()) && typeof reviewer.audit === "function"
       if (canAudit && now >= nextWeekly) {
         weeklyQueued = queueWeekly({ db, agents: discoverBots(cfg.botsRoot, l).map(bot => bot.id), now, limits: l })
         const upcoming = nextWeeklyAt(now, l.weeklyDay, l.weeklyHour)
@@ -215,7 +208,7 @@ export function createBackend({ store, cfg, reviewer = null, limits = {}, clock 
 
   function requestWeekly() {
     if (!enabled()) throw new HttpError(503, "reviewer_disabled")
-    if (mode() !== "model" || typeof reviewer.audit !== "function") throw new HttpError(503, "model_required")
+    if (!["model", "agent"].includes(mode()) || typeof reviewer.audit !== "function") throw new HttpError(503, "model_required")
     const now = clock()
     const queued = queueWeekly({ db, agents: discoverBots(cfg.botsRoot, l).map(bot => bot.id), now, limits: l })
     return { ok: true, queued }

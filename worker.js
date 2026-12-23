@@ -138,7 +138,8 @@ export async function reviewOnce({ db, reviewer, findBot, preferenceFor, readMem
     }
     result = fixed ? { summary: "Preferencia explícita de formato (regla fija).", addition: fixed } : await withTimeout(
       Promise.resolve(reviewer.review({
-        sessionId: claimed.session, agentId: agent, trigger: claimed.trigger_kind, turns, memory
+        sessionId: claimed.session, agentId: agent, trigger: claimed.trigger_kind, turns, memory,
+        project: inspection.project || "", conversation: inspection.title || ""
       })),
       limits.reviewTimeoutMs
     )
