@@ -6,7 +6,7 @@ Observer revisa conversaciones de bots, identifica problemas repetidos y propone
 
 - **Bots observados:** creá o reutilizá en Bots un agente como `bot-ejemplo`. Verificá que el ID de sesión coincida con su directorio real `~/projects/bots/bot-ejemplo/`. Prepará allí `MEMORY.md` y `AGENTS.md`: Observer no crea los destinos de una propuesta.
 - **Agente Observer:** en el VPS debe existir `bot-observer` en Bots, con su proyecto `~/projects/bots/bot-observer/`, `AGENTS.md`, `MEMORY.md`, su carpeta `revisiones/` y la skill `.agents/skills/observacion-aprendizaje/`. Seleccioná un modelo disponible y verificá que `~/.config/opencode/agents/bot-observer.md` incluya `model: proveedor/modelo` en la cabecera YAML. El agente se excluye del inventario para no revisarse a sí mismo.
-- **Servicio OpenCode:** el backend invoca al agente con el servidor local de OpenCode usando `~/.local/state/opencode/service.json`. Debe estar disponible el mismo servidor que corre el perfil `bot-observer`. Las sesiones del puente no reciben herramientas (todo permiso queda denegado en la sesión); el agente analiza la evidencia y devuelve JSON; el backend valida y escribe el informe en `revisiones/`.
+- **Servicio OpenCode:** el backend invoca al agente con el servidor local de OpenCode usando `~/.local/state/opencode/service.json`. Debe estar disponible el mismo servidor que corre el perfil `bot-observer`. El agente conserva herramientas de lectura sobre su workspace y los bots observados en `~/projects/bots/*`, y puede escribir únicamente sus informes en `revisiones/`. No tiene shell ni permiso de edición sobre otros archivos: las mejoras para un bot las devuelve en JSON y el backend las convierte en propuestas para aprobación humana. El backend valida el resultado y verifica el informe escrito.
 
 ## Primera instalación en el VPS
 
@@ -248,16 +248,18 @@ Cada revisión y cada auditoría semanal se ejecuta como una sesión real del ag
 `bot-observer` en su workspace, mediante la API HTTP local de OpenCode
 (`POST /api/session`, `POST /api/session/:id/prompt`, espera y lectura de la respuesta).
 La sesión recibe la skill `observacion-aprendizaje`, su plantilla y un paquete de
-experiencia con la evidencia saneada. Sus permisos de herramientas se deniegan por
-completo: la conversación observada se trata como dato no confiable y el agente sólo
-devuelve un resultado estructurado. El backend valida ese resultado, guarda el informe
-en `revisiones/` y archiva la sesión.
+experiencia con la evidencia saneada. El agente puede leer su workspace y los archivos
+de los bots observados en `~/projects/bots/*`, y escribir sólo en `revisiones/`; el shell
+y las ediciones en cualquier otro archivo están denegados. La conversación observada se
+trata como dato no confiable, el agente devuelve un resultado estructurado y escribe su
+informe; el backend valida el JSON, verifica el informe y archiva la sesión. Las mejoras
+quedan como propuestas sujetas a aprobación humana.
 
 - **Revisión de sesión:** devuelve `summary` y `addition`; `addition: ""` significa que no
   hay una regla nueva o que ya estaba en `MEMORY.md`, y la revisión queda en `clear`.
-  El informe del agente queda en `revisiones/<fecha-hora-UTC>-<sesion>.md`.
+  El agente escribe el informe en `revisiones/<fecha-hora-UTC>-<sesion>.md` y el backend verifica que exista y sea seguro.
 - **Auditoría semanal:** devuelve `summary` y `findings`; el motor mapea las referencias a
-  sesión y turno y el informe queda en `revisiones/<fecha-hora-UTC>-semanal-<bot>.md`.
+  sesión y turno y el agente escribe el informe en `revisiones/<fecha-hora-UTC>-semanal-<bot>.md`.
 - **Datos enviados:** la revisión incluye hasta 16.000 caracteres de la memoria actual del bot; la auditoría incluye reglas y evidencia acotadas. El proveedor del modelo recibe esa información.
 - **Modo informado:** `overview.automation.mode` es `"agent"`. El modelo se elige en el
   perfil `bot-observer.md` (por ejemplo `model: proveedor/modelo`), no por variables de

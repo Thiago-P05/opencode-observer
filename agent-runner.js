@@ -11,6 +11,23 @@ function allowedServiceHost(hostname) {
   return Number(octets[0]) === 100 && Number(octets[1]) >= 64 && Number(octets[1]) <= 127
 }
 
+export function observerPermissions(directory, home = process.env.HOME || "") {
+  const botsRoot = join(home, "projects", "bots")
+  const reports = join(directory, "revisiones")
+  return [
+    // Deny first; specific allows later win for the workspace and bot files.
+    { action: "edit", resource: "*", effect: "deny" },
+    { action: "edit", resource: "revisiones/*", effect: "allow" },
+    { action: "edit", resource: reports + "/*", effect: "allow" },
+    { action: "shell", resource: "*", effect: "deny" },
+    { action: "external_directory", resource: "*", effect: "deny" },
+    { action: "external_directory", resource: botsRoot + "/*", effect: "allow" },
+    { action: "external_directory", resource: directory + "/*", effect: "allow" },
+    { action: "read", resource: botsRoot + "/*", effect: "allow" },
+    { action: "read", resource: directory + "/*", effect: "allow" },
+  ]
+}
+
 function timeoutError() {
   const error = new Error("agent_timeout")
   error.code = "review_timeout"
@@ -95,10 +112,10 @@ export function createAgentRunner({ home, serviceFile, fetchImpl = fetch, defaul
         agent,
         title: String(title).replace(/[\u0000-\u001f]/g, " ").slice(0, 160),
         location: { directory },
-        // The bridge never lets the model execute tools: it receives sanitized
-        // evidence in the prompt and returns structured data. This prevents
-        // conversation text from steering shell or file edits.
-        permissions: [{ action: "*", resource: "*", effect: "deny" }],
+        // The agent can read the workspace and observed bots, and can only
+        // write its own report under revisiones/. Shell and edits elsewhere are
+        // denied so proposals still require human approval in the backend.
+        permissions: observerPermissions(directory, home),
       }, 20_000)
       sessionId = created?.data?.id
       if (typeof sessionId !== "string" || sessionId === "") throw new Error("invalid_session")

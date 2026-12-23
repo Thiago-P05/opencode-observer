@@ -3,7 +3,7 @@ import a from "node:assert/strict"
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { createAgentRunner } from "./agent-runner.js"
+import { createAgentRunner, observerPermissions } from "./agent-runner.js"
 
 function response(status, value) {
   return {
@@ -47,7 +47,12 @@ test("agent runner creates a real bot-observer session, waits, returns text and 
   const body = JSON.parse(create.body)
   a.equal(body.agent, "bot-observer")
   a.equal(body.location.directory, "/tmp/workspace")
-  a.deepEqual(body.permissions, [{ action: "*", resource: "*", effect: "deny" }])
+  const permissions = body.permissions
+  a.ok(permissions.some(rule => rule.action === "edit" && rule.resource === "*" && rule.effect === "deny"))
+  a.ok(permissions.some(rule => rule.action === "edit" && rule.resource === "revisiones/*" && rule.effect === "allow"))
+  a.ok(permissions.some(rule => rule.action === "shell" && rule.effect === "deny"))
+  a.ok(permissions.some(rule => rule.action === "read" && /projects[\\/]bots[\\/]\*$/.test(rule.resource) && rule.effect === "allow"))
+  a.equal(permissions.some(rule => rule.action === "edit" && rule.effect === "allow" && rule.resource !== "revisiones/*" && !/revisiones[\\/]\*$/.test(rule.resource)), false)
   a.equal(create.headers.Authorization, "Basic " + Buffer.from("opencode:probe-private-password").toString("base64"))
   a.equal(calls.some(call => call.url.endsWith("/interrupt")), false)
   a.equal(JSON.parse(calls.find(call => call.method === "PATCH").body).archived, true)
