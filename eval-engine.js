@@ -316,31 +316,47 @@ export function createEvalEngine(options = {}) {
             const runId = startRun(db, { planId: plan.id, caseId: item.id, version, trial, now: started })
             const variant = variants[version]
             let passed = false, reason = "", output = "", error = ""
-            try {
-              const answer = await runAgent({
-                agent: variant.agent, prompt: item.prompt,
-                title: "Eval " + clip(plan.id + " " + version + " " + trial, 120),
-                directory: variant.dir, timeoutMs: runTimeoutMs, job: "eval_trial",
-                permissions: evalPermissions(variant.dir, item.tools),
-              })
-              output = typeof answer?.text === "string" ? answer.text : ""
-              if (item.verification === "deterministic") {
-                const verdict = deterministicVerdict(item.check, output)
-                passed = verdict.passed === true
-                reason = verdict.reason || ""
-              } else {
-                let verdict
-                for (let attempt = 0; attempt < 2; attempt++) {
-                  try { verdict = await judge({ successCondition: item.success_condition, prompt: item.prompt }, output); break }
-                  catch (judgeError) { if (attempt === 1) throw judgeError }
-                }
-                passed = verdict.passed === true
-                reason = verdict.reason || ""
+            let answered = false
+            for (let attempt = 0; attempt < 2 && !answered; attempt++) {
+              try {
+                const answer = await runAgent({
+                  agent: variant.agent, prompt: item.prompt,
+                  title: "Eval " + clip(plan.id + " " + version + " " + trial, 120),
+                  directory: variant.dir, timeoutMs: runTimeoutMs, job: "eval_trial",
+                  permissions: evalPermissions(variant.dir, item.tools),
+                })
+                output = typeof answer?.text === "string" ? answer.text : ""
+                answered = true
+                error = ""
+              } catch (err) {
+                error = safeCode(err) || "eval_run_failed"
               }
-            } catch (err) {
-              error = safeCode(err) || "eval_run_failed"
-              reason = error
             }
+            if (answered) {
+              try {
+                if (item.verification === "deterministic") {
+                  const verdict = deterministicVerdict(item.check, output)
+                  passed = verdict.passed === true
+                  reason = verdict.reason || ""
+                } else {
+                  let verdict, lastJudgeError = null
+                  for (let attempt = 0; attempt < 3; attempt++) {
+                    try {
+                      verdict = await judge({ successCondition: item.success_condition, prompt: item.prompt }, output)
+                      lastJudgeError = null
+                      break
+                    } catch (judgeError) { lastJudgeError = judgeError }
+                  }
+                  if (lastJudgeError) throw lastJudgeError
+                  passed = verdict.passed === true
+                  reason = verdict.reason || ""
+                }
+              } catch (err) {
+                error = safeCode(err) || "eval_run_failed"
+                reason = error
+                passed = false
+              }
+            } else reason = error
             if (error) { hadError = true; if (!firstError) firstError = error }
             finishRun(db, runId, { passed, reason, output: safeOutput(output), durationMs: clock() - started, error, now: clock() })
             db.prepare("UPDATE eval_plans SET updated_at=? WHERE id=?").run(clock(), plan.id)
