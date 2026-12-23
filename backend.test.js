@@ -96,7 +96,8 @@ function workspace(t, options = {}) {
     cfg: { botsRoot, stateRoot, sourceDb, automation: true, autoMemory: options.autoMemory },
     reviewer,
     limits: { ...FAST, ...(options.limits ?? {}) },
-    clock: () => time
+    clock: () => time,
+    evals: options.evals ?? null
   })
   t.after(() => {
     try { backend.close() } catch {}
@@ -1232,4 +1233,37 @@ test("agent mode is accepted for weekly audits and overview reports it", async t
   const result = await ws.backend.tick()
   assert.equal(result.audited.status, "clear")
   assert.equal(calls, 1)
+})
+
+test("HTTP: evaluations require management scope and route plan decisions", async t => {
+  const calls = []
+  const evals = {
+    onProposed(id) { calls.push(["proposed", id]) },
+    tick: async () => false,
+    list: () => ({ evaluations: [{ id: "e-eval-1", status: "pending_approval" }] }),
+    ensurePlan: (reviewId, options) => { calls.push(["plan", reviewId, options]); return { ok: true, id: "e-eval-1", status: "queued" } },
+    approve: id => { calls.push(["approve", id]); return { ok: true } },
+    reject: id => { calls.push(["reject", id]); return { ok: true } },
+    close() {}
+  }
+  const ws = workspace(t, { evals })
+  ws.backend.scan()
+  const admin = "a".repeat(40), read = "r".repeat(40)
+  const server = createServer(handler(ws.backend, read, admin))
+  t.after(() => new Promise(resolve => server.close(resolve)))
+  await new Promise((resolve, reject) => server.once("error", reject).listen(0, "127.0.0.1", resolve))
+  const base = "http://127.0.0.1:" + server.address().port
+  const readHeaders = { Authorization: "Bearer " + read }
+  const json = { Authorization: "Bearer " + admin, "Content-Type": "application/json" }
+  assert.equal((await fetch(base + "/v1/evaluations", { headers: readHeaders })).status, 403)
+  const listed = await fetch(base + "/v1/evaluations", { headers: { Authorization: "Bearer " + admin } })
+  assert.equal(listed.status, 200)
+  assert.equal((await listed.json()).evaluations.length, 1)
+  assert.equal((await fetch(base + "/v1/eval/plan", { method: "POST", headers: { ...json, Origin: "https://evil.example" }, body: JSON.stringify({ reviewId: "r-eval-1" }) })).status, 403)
+  assert.equal((await fetch(base + "/v1/eval/plan", { method: "POST", headers: readHeaders, body: "{}" })).status, 403)
+  assert.equal((await fetch(base + "/v1/eval/plan", { method: "POST", headers: json, body: JSON.stringify({ reviewId: "r-eval-1" }) })).status, 200)
+  assert.equal((await fetch(base + "/v1/eval/approve", { method: "POST", headers: json, body: JSON.stringify({ id: "e-eval-1" }) })).status, 200)
+  assert.equal((await fetch(base + "/v1/eval/reject", { method: "POST", headers: json, body: JSON.stringify({ id: "e-eval-1" }) })).status, 200)
+  assert.equal((await fetch(base + "/v1/eval/approve", { method: "POST", headers: json, body: JSON.stringify({ id: "../bad" }) })).status, 400)
+  assert.deepEqual(calls.map(c => c[0]), ["plan", "approve", "reject"])
 })

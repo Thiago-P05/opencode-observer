@@ -65,7 +65,7 @@ export function createAgentRunner({ home, serviceFile, fetchImpl = fetch, defaul
     }
   }
 
-  async function run({ prompt, title = "Observer", agent = "bot-observer", directory, timeoutMs = defaultTimeoutMs, job = "job" } = {}) {
+  async function run({ prompt, title = "Observer", agent = "bot-observer", directory, timeoutMs = defaultTimeoutMs, job = "job", permissions } = {}) {
     if (typeof prompt !== "string" || prompt.trim() === "" || typeof directory !== "string" || directory === "") {
       throw new Error("bad_agent_request")
     }
@@ -115,7 +115,7 @@ export function createAgentRunner({ home, serviceFile, fetchImpl = fetch, defaul
         // The agent can read the workspace and observed bots, and can only
         // write its own report under revisiones/. Shell and edits elsewhere are
         // denied so proposals still require human approval in the backend.
-        permissions: observerPermissions(directory, home),
+        permissions: permissions === undefined ? observerPermissions(directory, home) : permissions,
       }, 20_000)
       sessionId = created?.data?.id
       if (typeof sessionId !== "string" || sessionId === "") throw new Error("invalid_session")

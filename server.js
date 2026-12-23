@@ -23,7 +23,15 @@ try {
   console.warn("Observer: reviewer unavailable, proposals disabled")
 }
 
-const backend = createBackend({ store, cfg, reviewer })
+let evals = null
+try {
+  const module = await import("./eval-engine.js")
+  evals = module.createEvalEngine({ db: store.db, cfg, home: homedir() })
+} catch {
+  console.warn("Observer: evaluations unavailable")
+}
+
+const backend = createBackend({ store, cfg, reviewer, evals })
 const tailscale = (networkInterfaces().tailscale0 || []).filter(iface => iface.family === "IPv4")
 const configuredAddress = (process.env.OBSERVER_BIND || "").trim()
 const address = configuredAddress || tailscale[0]?.address || "127.0.0.1"

@@ -67,6 +67,18 @@ const POST_ROUTES = {
   },
   "/v1/propose": (store, body) => store.propose(body),
   "/v1/file": (store, body) => store.readFile(body),
+  "/v1/eval/plan": (store, body) => {
+    if (!isId(body.reviewId)) throw new HttpError(400, "bad_request")
+    return store.requestEvaluation(body.reviewId)
+  },
+  "/v1/eval/approve": (store, body) => {
+    if (!isId(body.id)) throw new HttpError(400, "bad_request")
+    return store.approveEvaluation(body.id)
+  },
+  "/v1/eval/reject": (store, body) => {
+    if (!isId(body.id)) throw new HttpError(400, "bad_request")
+    return store.rejectEvaluation(body.id)
+  },
   "/v1/weekly": (store, body) => store.requestWeekly(),
   "/v1/approve": (store, body) => {
     if (!isId(body.id)) throw new HttpError(400, "bad_request")
@@ -121,6 +133,11 @@ export function handler(store, token, adminToken) {
           }
         }
         send(res, 200, {...data,automation:{...data.automation,canManage:manage}})
+        return
+      }
+      if (method === "GET" && url === "/v1/evaluations") {
+        if (!manage) throw new HttpError(403, "management_required")
+        send(res, 200, read(store, "evaluations"))
         return
       }
       const route = method === "POST" ? POST_ROUTES[url] : undefined

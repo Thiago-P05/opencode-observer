@@ -156,6 +156,10 @@ constante. Lectura y gestión requieren claves distintas; la primera no accede a
 |---|---|---|---|
 | GET | `/v1/activity` | 200, contrato intacto del panel | 401, 500 |
 | GET | `/v1/overview` | 200 | 401 |
+| GET | `/v1/evaluations` | 200 `{evaluations:[...]}` sólo gestión | 401, 403 `management_required` |
+| POST | `/v1/eval/plan` `{reviewId}` | 200 `{ok:true,id,status}` | 400, 403, 404, 409, 503 |
+| POST | `/v1/eval/approve` `{id}` | 200 `{ok:true}` | 400, 403, 404, 409, 503 |
+| POST | `/v1/eval/reject` `{id}` | 200 `{ok:true}` | 400, 403, 404, 409, 503 |
 | POST | `/v1/file` `{agentId,path,hash}` | 200 `{agentId,path,hash,content}` | 400, 403 `management_required`, 403 `read_only_path`, 404, 409, 413, 415, 422 |
 | POST | `/v1/propose` `{agentId,key,path,addition}` | 200 `{ok:true}` | 400, 403 `management_required`, 404, 409, 422, 429 |
 | POST | `/v1/weekly` `{}` | 200 `{ok:true,queued:N}` | 403, 503 |
@@ -314,6 +318,52 @@ quedan como propuestas sujetas a aprobación humana.
 | Reintentos | 3 intentos, backoff 30 s; 20 postergaciones por agente ocupado |
 | Timeout de `reviewer.review` | 120 s |
 | Disparador por intervalo | 30 mensajes (sin pasada diaria) |
+
+## Evaluación de propuestas (fases 7 y 10)
+
+Cuando nace una propuesta `proposed` (revisión de sesión o diagnóstico), el backend crea un plan de evaluación y el agente `bot-observer` genera casos de prueba. El plan queda en `pending_approval` hasta que una persona lo aprueba o rechaza:
+
+- `POST /v1/eval/approve {id}` → encola la ejecución.
+- `POST /v1/eval/reject {id}` → descarta el plan.
+- `POST /v1/eval/plan {reviewId}` → crea o reintenta el plan de una propuesta existente.
+- `GET /v1/evaluations` → planes, casos, tiradas y métricas; exige token de gestión.
+
+Cada plan tiene **3 casos `target`** (el problema diagnosticado) y **1 o 2 casos `regression`** (tareas distintas para detectar efectos secundarios). Cada caso guarda: `kind`, `prompt` (mensaje del usuario), `tools` (subconjunto de `read`, `grep`, `glob`, `list`), `successCondition`, `verification` (`deterministic` o `judge`) y `check` cuando es determinista (`output_contains`, `output_not_contains` o `output_matches_regex`). Observer no puede usar shell ni herramientas externas en estas pruebas.
+
+Al aprobar, el runner ejecuta cada caso **3 tiradas independientes** para `baseline` (copia del bot sin cambios) y 3 para `candidate` (copia con `review.after` aplicado). El aislamiento usa `~/projects/bots/Evals/<planId>/`:
+
+1. Copia el workspace del bot a `baseline/bot` y `candidate/bot` (excluye archivos `.env*`).
+2. Reescribe en las copias las rutas del `opencode.json` y elimina su bloque `mcp` para no usar GitHub ni servicios externos reales.
+3. Crea un agente temporal `bot-eval-<planId>-b|c` en `~/.config/opencode/agents/` con la memoria apuntando a la copia y lo borra al terminar.
+4. Abre sesiones contra las copias con permisos de sólo lectura sobre la copia: `edit`, `shell` y `external_directory` fuera de la copia quedan denegados.
+5. Escribe los resultados en SQLite y borra `Evals/<planId>/` y los perfiles temporales siempre, incluso ante error. Al arrancar limpia restos de evaluaciones interrumpidas.
+
+Métricas por versión y tipo (`target`/`regression`): `pass1` (tiradas exitosas / total), `pass3` (casos donde las 3 tiradas salieron bien) y `delta`. Un juez con herramientas denegadas evalúa los casos `judge`. La aprobación del cambio para producción sigue siendo una decisión humana separada: la evaluación no aplica el cambio.
+
+La respuesta de `GET /v1/evaluations` tiene esta forma (sin credenciales):
+
+```json
+{
+  "evaluations": [{
+    "id": "e...", "reviewId": "r...", "agentId": "bot-ejemplo",
+    "status": "pending_approval | approved | running | completed | failed | rejected | cancelled",
+    "reviewSummary": "...", "path": "MEMORY.md", "error": "",
+    "cases": [{ "id": "c...", "kind": "target", "prompt": "...", "tools": ["read"],
+      "successCondition": "...", "verification": "deterministic", "check": {"type":"output_contains","value":"..."} }],
+    "runs": [{ "id": "er...", "caseId": "c...", "version": "baseline|candidate", "trial": 1,
+      "status": "passed|failed|error", "passed": 1, "reason": "...", "output": "...", "durationMs": 1234 }],
+    "metrics": {
+      "baseline": { "target": {"pass1":0,"pass3":0,"trials":9,"passedTrials":0,"cases":3},
+        "regression": {"pass1":100,"pass3":100,"trials":3,"passedTrials":3,"cases":1} },
+      "candidate": { "target": {"pass1":100,"pass3":100,"trials":9,"passedTrials":9,"cases":3},
+        "regression": {"pass1":100,"pass3":100,"trials":3,"passedTrials":3,"cases":1} },
+      "delta": {"targetPass1":100,"targetPass3":100,"regressionPass1":0,"regressionPass3":0}
+    }
+  }]
+}
+```
+
+Los endpoints de evaluación exigen `Bearer` de gestión; la clave de lectura recibe `403 management_required`. El plan se genera automáticamente al crear una propuesta nueva y también puede pedirse para una propuesta existente con `POST /v1/eval/plan`.
 
 ## Operación
 

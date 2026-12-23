@@ -80,7 +80,7 @@ function writeAtomic(path, text, expectedHash, check) {
     throw error
   }
 }
-export function createBackend({ store, cfg, reviewer = null, limits = {}, clock = Date.now }) {
+export function createBackend({ store, cfg, reviewer = null, limits = {}, clock = Date.now, evals = null }) {
   const db = store.db
   initLearning(db)
   db.exec(`CREATE TABLE IF NOT EXISTS observer_writes (
@@ -153,6 +153,8 @@ export function createBackend({ store, cfg, reviewer = null, limits = {}, clock 
               applyReview(reviewed.id, undefined, "automatic")
               reviewed.status = "applied"
             } catch { catalog.metaSet(db, "lastError", "auto_memory_blocked") }
+          } else if (evals && typeof evals.onProposed === "function") {
+            try { evals.onProposed(reviewed.id) } catch {}
           }
           publish()
         }
@@ -181,6 +183,9 @@ export function createBackend({ store, cfg, reviewer = null, limits = {}, clock 
             .catch(() => {})
             .finally(() => { auditActive = false; lastAuditAt = clock() })
         }
+      }
+      if (evals && typeof evals.tick === "function") {
+        try { void evals.tick().catch(() => {}) } catch {}
       }
       return { collected: events.length, queued, reviewed, audited, weeklyQueued }
     } finally {
@@ -253,6 +258,7 @@ export function createBackend({ store, cfg, reviewer = null, limits = {}, clock 
         hash_before,hash_after,created_at,updated_at,next_at)
         VALUES(?,?,?,'diagnosis','proposed',?,?,?,?,?,?,?, ?,0)`)
       .run(id, agentId, "group-" + sha256(key), path, group.summary, before, after, file.hash, sha256(after), now, now)
+    if (evals && typeof evals.onProposed === "function") { try { evals.onProposed(id) } catch {} }
     publish()
     return { ok: true }
   }
@@ -450,6 +456,19 @@ export function createBackend({ store, cfg, reviewer = null, limits = {}, clock 
     approve,
     reject,
     revert,
-    close: () => store.close()
+    evaluations: () => evals ? evals.list() : { evaluations: [] },
+    requestEvaluation: reviewId => {
+      if (!evals) throw new HttpError(503, "unavailable")
+      return evals.ensurePlan(reviewId, { retry: true })
+    },
+    approveEvaluation: id => {
+      if (!evals) throw new HttpError(503, "unavailable")
+      return evals.approve(id)
+    },
+    rejectEvaluation: id => {
+      if (!evals) throw new HttpError(503, "unavailable")
+      return evals.reject(id)
+    },
+    close: () => { try { evals?.close?.() } catch {}; store.close() }
   }
 }
