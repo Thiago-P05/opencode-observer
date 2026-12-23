@@ -18,7 +18,7 @@ function invalid() {
 }
 
 function dateStamp(ms) {
-  return new Date(ms).toISOString().slice(0, 10)
+  return new Date(ms).toISOString().slice(0, 19).replace(/[:T]/g, "-")
 }
 
 function safeFilePart(value) {
@@ -193,7 +193,7 @@ export function createAgentReviewer(options = {}) {
     })
     const parsed = parseResult(answer?.text)
     if (typeof parsed.summary !== "string" || typeof parsed.addition !== "string" || typeof parsed.report !== "string") throw invalid()
-    const summary = cleanField(parsed.summary, limits.maxSummary ?? 2000)
+    let summary = cleanField(parsed.summary, limits.maxSummary ?? 2000)
     const addition = cleanField(parsed.addition, Math.min(1500, limits.maxAddition ?? 1500))
     const report = parsed.report.trim()
     if (!summary || summary.length > (limits.maxSummary ?? 2000)) throw invalid()
@@ -201,7 +201,11 @@ export function createAgentReviewer(options = {}) {
     if (CONTROL_TEST.test(parsed.addition) || CONTROL_TEST.test(parsed.summary) || CONTROL_TEST.test(report)) throw invalid()
     if (!report || report.length > MAX_REPORT) throw invalid()
     if (looksSecret(summary) || looksSecret(addition) || looksSecret(report)) throw invalid()
-    const finalAddition = addition && String(memory || "").includes(addition) ? "" : addition
+    let finalAddition = addition && String(memory || "").includes(addition) ? "" : addition
+    if (/https?:|permisos?|\bshell\b|ejecut/i.test(finalAddition)) {
+      finalAddition = ""
+      if (!/descart|no permiti/i.test(summary)) summary = clip(summary + " Propuesta descartada por contenido no permitido.", limits.maxSummary ?? 2000)
+    }
     writeReport(workspace, filename, report + (report.endsWith("\n") ? "" : "\n"))
     return { summary, addition: finalAddition }
   }
@@ -222,7 +226,7 @@ export function createAgentReviewer(options = {}) {
           seq: turn.seq,
           user: evidenceText(turn.text, 220),
           reply: evidenceText(turn.reply, 200),
-          tools: (Array.isArray(turn.tools) ? turn.tools : []).slice(5).map(tool => evidenceText(tool, 60)),
+          tools: (Array.isArray(turn.tools) ? turn.tools : []).slice(0, 5).map(tool => evidenceText(tool, 60)),
         }
         const cost = JSON.stringify(entry).length
         if (chars + cost > maxChars && refs.length > 0) { full = true; break }
@@ -290,7 +294,9 @@ export function createAgentReviewer(options = {}) {
     const fallback = findings.length
       ? (findings.length + (findings.length === 1 ? " hallazgo: " : " hallazgos: ") + findings.map(finding => finding.summary).join(" · "))
       : ("Sin incumplimientos verificables en " + conversations + (conversations === 1 ? " conversación y " : " conversaciones y ") + refs.length + " turnos.")
-    const summary = clip(cleanField(parsed.summary, limits.maxSummary ?? 2000) || fallback, limits.maxSummary ?? 2000)
+    const rawSummary = cleanField(parsed.summary, limits.maxSummary ?? 2000) || fallback
+    if (looksSecret(rawSummary)) throw invalid()
+    const summary = clip(rawSummary, limits.maxSummary ?? 2000)
     writeReport(workspace, filename, report + (report.endsWith("\n") ? "" : "\n"))
     return { summary, findings, conversations, turns: refs.length }
   }

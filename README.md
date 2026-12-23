@@ -202,7 +202,7 @@ Los fallos devuelven `{ "error": "<codigo>" }`. Códigos usados: `bad_request`,
   recortado desde el final con un encabezado `… (recortado)`; esos campos son de lectura y
   no se reenvían.
 - `automation.enabled`: hay `agent-reviewer.js` cargado y `OBSERVER_AUTOMATION` no es `0`.
-- `automation.mode`: `"local"` o `"model"`, tal como lo informa `reviewer.mode`.
+- `automation.mode`: `"agent"` en producción. `"local"` y `"model"` se conservan para compatibilidad de pruebas con revisores legados.
 - `automation.error`: último código de fallo vigente; se limpia cuando una revisión
   vuelve a proponer o queda en `clear`.
 
@@ -255,9 +255,10 @@ en `revisiones/` y archiva la sesión.
 
 - **Revisión de sesión:** devuelve `summary` y `addition`; `addition: ""` significa que no
   hay una regla nueva o que ya estaba en `MEMORY.md`, y la revisión queda en `clear`.
-  El informe del agente queda en `revisiones/<fecha>-<sesion>.md`.
+  El informe del agente queda en `revisiones/<fecha-hora-UTC>-<sesion>.md`.
 - **Auditoría semanal:** devuelve `summary` y `findings`; el motor mapea las referencias a
-  sesión y turno y el informe queda en `revisiones/<fecha>-semanal-<bot>.md`.
+  sesión y turno y el informe queda en `revisiones/<fecha-hora-UTC>-semanal-<bot>.md`.
+- **Datos enviados:** la revisión incluye hasta 16.000 caracteres de la memoria actual del bot; la auditoría incluye reglas y evidencia acotadas. El proveedor del modelo recibe esa información.
 - **Modo informado:** `overview.automation.mode` es `"agent"`. El modelo se elige en el
   perfil `bot-observer.md` (por ejemplo `model: proveedor/modelo`), no por variables de
   este servicio.
@@ -301,7 +302,7 @@ en `revisiones/` y archiva la sesión.
 | Snapshot por archivo | 1 MiB (hash sólo hasta 8 MiB) |
 | `MEMORY.md` revisable/escribible | 64 KiB |
 | Texto servido en `before`/`after` | 64 KiB |
-| `summary` / `addition` | 2.000 / 16.384 caracteres |
+| `summary` / `addition` | 2.000 / 1.500 caracteres en el puente del agente |
 | Turnos enviados al revisor | 30 |
 | Revisiones / historial en overview | 20 / 30 |
 | Cola automática | 50 (manual hasta 100) |

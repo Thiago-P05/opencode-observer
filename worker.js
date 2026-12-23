@@ -121,7 +121,7 @@ export async function reviewOnce({ db, reviewer, findBot, preferenceFor, readMem
     // instead of producing a second identical proposal.
     catalog.deleteReview(db, claimed.id)
     // A duplicate is still a completed pass: do not silently delete the row
-    // without moving the last-run marker (otherwise a daily pass looks stale).
+    // without moving the last-run marker (otherwise an automatic pass looks stale).
     catalog.metaSet(db, "lastRunAt", now)
     catalog.metaSet(db, "lastError", "")
     return { status: "duplicate", id: claimed.id }

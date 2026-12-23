@@ -17,7 +17,8 @@ function timeoutError() {
   return error
 }
 
-export function createAgentRunner({ home, serviceFile, fetchImpl = fetch, defaultTimeoutMs = 240_000 } = {}) {
+export function createAgentRunner({ home, serviceFile, fetchImpl = fetch, defaultTimeoutMs = 240_000, waitSliceMs = 240_000 } = {}) {
+  const waitSlice = Math.max(50, Math.min(240_000, Number(waitSliceMs) || 240_000))
   const descriptor = serviceFile || (home ? join(home, ".local/state/opencode/service.json") : join(process.env.HOME || "", ".local/state/opencode/service.json"))
 
   function loadService() {
@@ -103,10 +104,24 @@ export function createAgentRunner({ home, serviceFile, fetchImpl = fetch, defaul
       if (typeof sessionId !== "string" || sessionId === "") throw new Error("invalid_session")
 
       await request("POST", `/api/session/${encodeURIComponent(sessionId)}/prompt`, { text: prompt }, 20_000)
-      const waited = await fetchImpl(service.origin + `/api/experimental/session/${encodeURIComponent(sessionId)}/wait`, {
-        method: "POST", headers: service.headers, body: "{}", redirect: "error", signal: AbortSignal.timeout(limit),
-      })
-      if (!waited.ok) throw new Error("agent_wait_failed")
+      const deadline = Date.now() + limit
+      while (true) {
+        const remaining = deadline - Date.now()
+        if (remaining <= 0) throw timeoutError()
+        const slice = Math.min(remaining, waitSlice)
+        let waited
+        try {
+          waited = await fetchImpl(service.origin + `/api/experimental/session/${encodeURIComponent(sessionId)}/wait`, {
+            method: "POST", headers: service.headers, body: "{}", redirect: "error", signal: AbortSignal.timeout(slice),
+          })
+        } catch (error) {
+          if ((error?.name === "TimeoutError" || error?.name === "AbortError") && slice < remaining && Date.now() < deadline) continue
+          if (error?.name === "TimeoutError" || error?.name === "AbortError") throw timeoutError()
+          throw error
+        }
+        if (!waited.ok) throw new Error("agent_wait_failed")
+        break
+      }
 
       const messages = await request("GET", `/api/session/${encodeURIComponent(sessionId)}/message?limit=20&order=desc`, undefined, 20_000)
       const list = Array.isArray(messages?.data) ? messages.data : []

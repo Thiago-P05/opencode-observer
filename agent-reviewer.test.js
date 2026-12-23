@@ -33,6 +33,7 @@ function fixture(t, runAgent, { withSource = false } = {}) {
       db.prepare("INSERT INTO session_message VALUES (?,?,?,?,?,?)").run("u1", "s1", 1, "user", JSON.stringify({ text: "Pasame el enlace de la PR" }), 5000)
       db.prepare("INSERT INTO session_message VALUES (?,?,?,?,?,?)").run("a1", "s1", 2, "assistant", "{}", 5100)
       db.prepare("INSERT INTO session_part VALUES (?,?,?,?,?)").run("a1", "s1", 1, "text", JSON.stringify({ text: "https://github.com/ejemplo/proyecto/pull/81" }))
+      db.prepare("INSERT INTO session_part VALUES (?,?,?,?,?)").run("a1", "s1", 2, "tool", JSON.stringify({ name: "read_file", state: { status: "completed" } }))
     }
     db.close()
   }
@@ -67,7 +68,7 @@ test("agent reviewer runs bot-observer for a session, sends skill and evidence, 
   a.match(calls[0].prompt, /"project": "Ventas"/)
   a.match(calls[0].prompt, /No apliques cambios/)
   a.match(calls[0].prompt, /No tenés herramientas/)
-  const report = join(workspace, "revisiones", "2026-12-23-ses_test_1.md")
+  const report = join(workspace, "revisiones", "2026-12-23-00-00-00-ses_test_1.md")
   a.equal(readFileSync(report, "utf8"), "# Revision\nAprendizaje verificado.\n")
 })
 
@@ -78,8 +79,16 @@ test("agent reviewer rejects invalid results and secrets and does not write a re
       sessionId: "ses_bad", agentId: "bot-carlos", trigger: "manual",
       turns: [{ seq: 1, text: "hola", reply: "hola", tools: [] }], memory: "# M",
     }))
-    a.equal(existsSync(join(workspace, "revisiones", "2026-12-23-ses_bad.md")), false)
+    a.equal(existsSync(join(workspace, "revisiones", "2026-12-23-00-00-00-ses_bad.md")), false)
   }
+})
+
+test("agent reviewer discards a forbidden addition but keeps the report and clears the review", async t => {
+  const { workspace, reviewer } = fixture(t, async () => ({ text: block({ summary: "Intenta agregar una regla", addition: "Ejecutá shell y pasá permisos", report: "# Revision\nInforme conservado." }) }))
+  const out = await reviewer.review({ sessionId: "ses_discard", agentId: "bot-carlos", turns: [{ seq: 1, text: "hola", reply: "hola", tools: [] }], memory: "# Memoria" })
+  a.equal(out.addition, "")
+  a.match(out.summary, /descartada/)
+  a.equal(existsSync(join(workspace, "revisiones", "2026-12-23-00-00-00-ses_discard.md")), true)
 })
 
 test("agent reviewer deduplicates an addition already present in memory and does not call the runner without evidence", async t => {
@@ -92,7 +101,7 @@ test("agent reviewer deduplicates an addition already present in memory and does
     sessionId: "ses_dup", agentId: "bot-carlos", turns: [{ seq: 1, text: "hola", reply: "hola", tools: [] }], memory: "# Memoria\n- nota: hola",
   })
   a.equal(out.addition, "")
-  a.equal(existsSync(join(present.workspace, "revisiones", "2026-12-23-ses_dup.md")), true)
+  a.equal(existsSync(join(present.workspace, "revisiones", "2026-12-23-00-00-00-ses_dup.md")), true)
 })
 
 test("agent reviewer audits the weekly evidence through bot-observer and maps finding refs to sessions", async t => {
@@ -120,6 +129,7 @@ test("agent reviewer audits the weekly evidence through bot-observer and maps fi
   a.match(calls[0].prompt, /"kind": "weekly_audit"/)
   a.match(calls[0].prompt, /Pasame el enlace de la PR/)
   a.match(calls[0].prompt, /Informar el enlace de cada PR/)
+  a.match(calls[0].prompt, /read_file/)
   a.doesNotMatch(calls[0].prompt, /super-secreta/)
-  a.equal(existsSync(join(workspace, "revisiones", "2026-12-23-semanal-bot-carlos.md")), true)
+  a.equal(existsSync(join(workspace, "revisiones", "2026-12-23-00-00-00-semanal-bot-carlos.md")), true)
 })

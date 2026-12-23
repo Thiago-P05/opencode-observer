@@ -13,7 +13,7 @@ function response(status, value) {
   }
 }
 
-function fixture(t, handler) {
+function fixture(t, handler, runnerOptions = {}) {
   const root = mkdtempSync(join(tmpdir(), "observer-runner-"))
   mkdirSync(join(root, ".local", "state", "opencode"), { recursive: true })
   const serviceFile = join(root, ".local", "state", "opencode", "service.json")
@@ -24,7 +24,7 @@ function fixture(t, handler) {
     calls.push({ url: String(url), method: options.method || "GET", headers: options.headers, body: options.body })
     return handler(String(url), options, calls.length)
   }
-  return { runner: createAgentRunner({ home: root, fetchImpl, defaultTimeoutMs: 5_000 }), calls, root }
+  return { runner: createAgentRunner({ home: root, fetchImpl, defaultTimeoutMs: 5_000, ...runnerOptions }), calls, root }
 }
 
 test("agent runner creates a real bot-observer session, waits, returns text and archives it", async t => {
@@ -65,6 +65,26 @@ test("agent runner interrupts on timeout and still archives the session", async 
   a.equal(calls.some(call => call.url.endsWith("/interrupt")), true)
   a.equal(calls.some(call => call.method === "PATCH"), true)
   a.equal(JSON.stringify(calls).includes("probe-private-password"), false)
+})
+
+test("agent runner retries wait in bounded slices until idle", async t => {
+  let waits = 0
+  const { runner, calls } = fixture(t, (url, options) => {
+    if (url.endsWith("/api/session")) return response(200, { data: { id: "ses_test004" } })
+    if (url.endsWith("/prompt")) return response(200, { data: {} })
+    if (url.endsWith("/wait")) {
+      waits++
+      if (waits === 1) return new Promise((_, reject) => setTimeout(() => reject(Object.assign(new Error("slice timeout"), { name: "TimeoutError" })), 30))
+      return response(204)
+    }
+    if (url.includes("/message?")) return response(200, { data: [{ type: "idle", outcome: "succeeded" }, { type: "assistant", content: [{ type: "text", text: "ok" }] }] })
+    if (options.method === "PATCH") return response(204)
+    throw Error("unexpected " + url)
+  }, { waitSliceMs: 20, defaultTimeoutMs: 150 })
+  const result = await runner.run({ prompt: "Hola", directory: "/tmp/workspace" })
+  a.equal(result.text, "ok")
+  a.equal(waits, 2)
+  a.equal(calls.filter(call => call.url.endsWith("/wait")).length, 2)
 })
 
 test("agent runner rejects invalid service hosts, failed waits and empty answers", async t => {
