@@ -130,7 +130,7 @@ export function aggregateMetrics(cases, runs) {
     const list = cases.filter(c => c.kind === kind)
     let trials = 0, passedTrials = 0, passedCases = 0
     for (const item of list) {
-      const relevant = runs.filter(r => r.case_id === item.id && r.version === version)
+      const relevant = runs.filter(r => r.case_id === item.id && r.version === version && !r.error)
       const complete = relevant.length >= TRIALS
       let all = complete
       for (const run of relevant) {
@@ -193,7 +193,7 @@ export function evaluationsPayload(db) {
       approvedAt: plan.approved_at || 0, completedAt: plan.completed_at || 0,
       cases: cases.map(c => ({ id: c.id, kind: c.kind, prompt: c.prompt, tools: c.tools, successCondition: c.success_condition, verification: c.verification, check: c.check, rubric: c.rubric })),
       runs: runs.map(r => ({ id: r.id, caseId: r.case_id, version: r.version, trial: r.trial, status: r.status, passed: r.passed, reason: r.reason, output: r.output, durationMs: r.duration_ms, error: r.error, finishedAt: r.finished_at })),
-      metrics: aggregateMetrics(cases.map(c => ({ id: c.id, kind: c.kind })), runs.map(r => ({ case_id: r.case_id, version: r.version, passed: r.passed }))),
+      metrics: aggregateMetrics(cases.map(c => ({ id: c.id, kind: c.kind })), runs.map(r => ({ case_id: r.case_id, version: r.version, passed: r.passed, error: r.error }))),
     }
   })
   return { evaluations: plans }
