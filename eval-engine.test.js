@@ -91,6 +91,7 @@ test("eval engine: Observer generates cases, plan waits for approval, then runs 
   a.match(f.calls.find(c => c.job === "eval_plan").prompt, /REGLAS DEL PLAN/)
   a.match(f.calls.find(c => c.job === "eval_plan").prompt, /Al mencionar una PR/)
   a.equal(f.calls.find(c => c.job === "eval_plan").directory, f.observerWorkspace)
+  a.deepEqual(f.calls.find(c => c.job === "eval_plan").permissions, [{ action: "*", resource: "*", effect: "deny" }])
   // Approval is required; running now does nothing.
   await f.engine.tick()
   a.equal(f.casesRunCount?.() ?? 0, 0)

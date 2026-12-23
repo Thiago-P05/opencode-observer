@@ -36,12 +36,12 @@ function safeOutput(value) {
 }
 
 function safeCode(error) {
-  const code = typeof error?.code === "string" ? error.code : ""
+  const code = typeof error?.code === "string" ? error.code : typeof error?.message === "string" ? error.message : ""
   return /^[a-z0-9_]{1,60}$/i.test(code) ? code : ""
 }
 
 function isEnvFile(name) {
-  return /^(?:\.env(?:\.|$)|\.envrc$|\.npmrc$|id_(?:rsa|ed25519|ecdsa)(?:\.pub)?$|credentials(?:\.|$))|\.env$|\.(?:pem|key|p12)$/i.test(name)
+  return /^(?:\.env|\.envrc$|\.npmrc$|id_(?:rsa|ed25519|ecdsa)(?:\.pub)?$|credentials(?:\.|$))|\.env$|\.(?:pem|key|p12)$/i.test(name)
 }
 
 async function copyWorkspace(source, dest) {
@@ -294,6 +294,10 @@ export function createEvalEngine(options = {}) {
       const baselineDir = join(planDir, "baseline", "bot")
       const candidateDir = join(planDir, "candidate", "bot")
       await copyWorkspace(sourceBotDir, baselineDir)
+      const copiedTarget = join(baselineDir, ...review.path.split("/"))
+      let copiedBefore
+      try { copiedBefore = readFileSync(copiedTarget, "utf8") } catch { copiedBefore = null }
+      if (copiedBefore !== review.before) throw Error("conflict")
       await cp(baselineDir, candidateDir, { recursive: true, verbatimSymlinks: true, preserveTimestamps: true, force: true, filter: async src => !isEnvFile(basename(src)) })
       for (const version of ["baseline", "candidate"]) {
         const dir = version === "baseline" ? baselineDir : candidateDir
